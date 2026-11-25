@@ -226,7 +226,8 @@ def test_stop_cancels_and_leaves_no_processes(units_per_ms):
     run.stop()
     result = run.wait(10)
     assert result.status == "stopped" and run.snapshot()["status"] == "stopped"
-    assert result.metrics["lost"] > 0
+    metrics = result.metrics
+    assert metrics["lost"] == 0 and metrics["dropped"] == metrics["total"] - metrics["completed"] > 0
     assert _events(result, "run.stopped")
     assert all(process_gone(pid) for pid in pids)
     with pytest.raises(RuntimeError):

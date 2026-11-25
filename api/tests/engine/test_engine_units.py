@@ -159,7 +159,7 @@ def test_metrics_on_hand_made_records():
                         failures=failures, whole_run_workers={"W1", "W2"})
     assert m["makespan_ms"] == 400
     assert m["throughput_jps"] == 7.5
-    assert m["completed"] == 3 and m["lost"] == 1
+    assert m["completed"] == 3 and m["lost"] == 1 and m["dropped"] == 0
     assert m["latency_ms"] == {"mean": 216.7, "p50": 200.0, "p95": 335.0, "p99": 347.0}
     assert m["wait_ms"] == {"mean": 33.3, "p95": 90.0}
     assert m["utilization"] == {"W1": 0.75, "W2": 0.25, "W3": 0.5}
@@ -168,6 +168,9 @@ def test_metrics_on_hand_made_records():
     assert m["recovery_ms"] == {"mean": 300.0, "max": 300.0}
     assert (m["duplicates"], m["reassigned"], m["steals"], m["stolen_jobs"], m["failures"]) == (1, 2, 3, 5, 1)
     assert m["checksum"] == checksum({1: "a", 2: "b", 3: "c"})
+    stopped = compute_metrics(total=10, jobs=jobs, workers=workers, results={1: "a", 2: "b", 3: "c"},
+                              counters={}, failures=[], whole_run_workers={"W1", "W2"}, stopped=True)
+    assert (stopped["completed"], stopped["lost"], stopped["dropped"]) == (3, 0, 7)
 
 
 def test_imbalance_edge_cases():

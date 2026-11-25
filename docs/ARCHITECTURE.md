@@ -141,7 +141,8 @@ adding one class.
      `add_worker` and start-up), so `snapshot()` never waits for the OS.
 - **Exactly-once results**: the scheduler accepts the first `done` per job id and ignores
   later ones (`duplicates` counter). A job is never lost: `lost = total − completed` must be
-  0 at the end of every finished run.
+  0 at the end of every finished run. A stopped run is not finished: its unfinished jobs are
+  counted as `dropped`, not `lost`.
 - Fault injection: `kill(worker)` = real `process.kill()`; `hang(worker, seconds)` = the
   worker stops heartbeats and work (a freeze or network partition); `speed(worker, s)`
   changes speed at runtime. Faults can also be scheduled in the config (`faults` list) so
@@ -162,6 +163,8 @@ Per run:
 | `utilization {W1: 0.93, ...}` | busy time / time alive |
 | `imbalance` | max busy ÷ mean busy over workers alive the whole run (1.0 = perfect) |
 | `completed`, `lost`, `duplicates`, `late_ignored`, `reassigned`, `steals`, `stolen_jobs`, `failures` | counters (`late_ignored` = messages from workers already declared dead) |
+| `lost` | jobs lost by a fault in a run that finished (`total − completed`); must be 0. Always 0 for a stopped run |
+| `dropped` | jobs never completed because the run was stopped (status `stopped`): `total − completed`; 0 for any other status. Rows stored before this field existed lack it |
 | `detection_ms {mean, max}` | fault time → declared dead; `null` without failures |
 | `recovery_ms {mean, max}` | declared dead → last of its jobs completed elsewhere; a failure with no outstanding jobs has nothing to recover and is left out (`null` if no failure had any) |
 | `checksum` | hash of all job results; equals the serial run's checksum (correctness) |
@@ -249,7 +252,7 @@ with a matching HTTP status (400, 404, 409, 422, 500). Validation errors are 422
 | GET | `/api/system` | `{cpu_logical, cpu_physical, platform, python, units_per_ms, max_workers}` |
 | GET | `/api/presets` | worker profiles (`equal`, `one_slow`, `mixed`, `slow_half`) and workload presets for the UI |
 | POST | `/api/runs` | body = RunConfig JSON (+ optional `name`) → 201 run. 409 `engine_busy` if a run or experiment is active |
-| GET | `/api/runs` | filters `status`, `policy`, `source`, `q`; `page`, `per_page` (10/25/50/100) |
+| GET | `/api/runs` | filters `status`, `policy`, `source`, `q` (one value per filter); `page`, `per_page` (10/25/50/100) |
 | GET | `/api/runs/active` | current snapshot or `null` |
 | GET | `/api/runs/{id}` | run with config, metrics, workers |
 | GET | `/api/runs/{id}/jobs` | job rows (Gantt chart, latency histogram) |
@@ -275,7 +278,9 @@ All experiment and run bodies take `heartbeat_ms` (50–2000, default 250) and `
 - `scalability {workload, worker_counts: [1,2,4,...], repeats: 3}` (`workload.arrival` is always
   stored and run as `burst`) →
   `results.points = [{p, t_ms, t_ms_std, speedup, efficiency, karp_flatt}]`,
-  `results.serial_ms`, `results.amdahl = {f, curve: [{p, speedup}]}`, `results.cores`.
+  `results.serial_ms`, `results.amdahl = {f, curve: [{p, speedup}]}` (curve up to max(worker counts, physical cores)),
+  `results.cores_physical` (cores marked on charts, e.g. 6), `results.cores_logical` (hardware
+  threads, e.g. 12) and `results.cores` (= `cores_logical`, kept for older readers).
 - `policies {workload, profiles: ["equal", "mixed"], policies: [...], repeats: 3}` →
   `results.rows = [{policy, profile, makespan_ms, p95_ms, imbalance, steals}]`.
 - `faults {workload, policy, kill_count: 1..3, at_fraction: 0.3, repeats: 3}` →

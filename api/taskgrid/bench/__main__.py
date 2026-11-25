@@ -125,10 +125,10 @@ def serial_run(progress: Progress):
     return serial
 
 
-def run_experiment(kind: str, params: dict, cpu_logical: int) -> dict:
+def run_experiment(kind: str, params: dict, cpu_logical: int, cpu_physical: int | None) -> dict:
     progress = Progress(kind, plans.planned_runs(kind, params))
     if kind == "scalability":
-        return plans.scalability(params, engine_run(progress), serial_run(progress), cpu_logical)
+        return plans.scalability(params, engine_run(progress), serial_run(progress), cpu_logical, cpu_physical)
     if kind == "policies":
         return plans.policies(params, engine_run(progress))
     return plans.faults(params, engine_run(progress))
@@ -168,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     began = time.perf_counter()
     for kind in kinds:
         params = experiment_params(kind, settings)
-        results[kind] = run_experiment(kind, params, cpu_logical)
+        results[kind] = run_experiment(kind, params, cpu_logical, cpu_physical)
         print("\n" + report.console_table(kind, results[kind]) + "\n", flush=True)
         files.append(report.write_csv(kind, results[kind], out / f"{kind}.csv"))
         files += write_charts(kind, results[kind], out, cpu_physical)

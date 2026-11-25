@@ -97,7 +97,8 @@ class ExperimentRunner:
 
     def _scalability(self) -> dict:
         return self._measure(lambda: plans.scalability(
-            self.params, self._engine_run, self._serial_run, psutil.cpu_count(logical=True) or 1))
+            self.params, self._engine_run, self._serial_run,
+            psutil.cpu_count(logical=True) or 1, psutil.cpu_count(logical=False)))
 
     def _policies(self) -> dict:
         return self._measure(lambda: plans.policies(self.params, self._engine_run))

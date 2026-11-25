@@ -303,7 +303,7 @@ class EngineRun:
         if self._end_ms is None:
             self._end_ms = self._now()
         completed = self._counters["completed"]
-        metrics = {"total": len(self._jobs), "completed": completed, "lost": len(self._jobs) - completed}
+        metrics = {"total": len(self._jobs), "completed": completed, "lost": len(self._jobs) - completed, "dropped": 0}
         return RunResult("failed", metrics, [], [], list(self._events))
 
     def _startup(self) -> None:
@@ -736,7 +736,7 @@ class EngineRun:
         results = {r.id: r.result for r in self._jobs.values() if r.completed_ms is not None}
         metrics = compute_metrics(total=len(self._jobs), jobs=jobs, workers=workers, results=results,
                                   counters=self._counters, failures=[f.to_dict() for f in self._fault_manager.failures],
-                                  whole_run_workers=whole_run)
+                                  whole_run_workers=whole_run, stopped=self._status == "stopped")
         return RunResult(self._status, metrics, jobs, workers, list(self._events))
 
     @staticmethod

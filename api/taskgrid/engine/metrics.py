@@ -60,12 +60,14 @@ def utilization(worker: dict) -> float:
 
 
 def compute_metrics(*, total: int, jobs: list[dict], workers: list[dict], results: dict[int, object],
-                    counters: dict, failures: list[dict], whole_run_workers: set[str]) -> dict:
+                    counters: dict, failures: list[dict], whole_run_workers: set[str], stopped: bool = False) -> dict:
     """`jobs`/`workers` are the run_jobs/run_workers rows, `results` maps job id -> result,
     `counters` holds duplicates, late_ignored, reassigned, steals and stolen_jobs, `failures` holds
-    FailureRecord dicts, `whole_run_workers` are the ids alive from start to end."""
+    FailureRecord dicts, `whole_run_workers` are the ids alive from start to end, `stopped` is true
+    when the run was cancelled (its unfinished jobs are then dropped, not lost)."""
     done = [j for j in jobs if j["completed_ms"] is not None]
     completed = len(done)
+    unfinished = total - completed
     makespan = (max(j["completed_ms"] for j in done) - min(j["submitted_ms"] for j in done)) if done else 0
     detections = [f["dead_ms"] - f["fault_ms"] for f in failures if f["fault_ms"] is not None]
     recoveries = [f["recovered_ms"] - f["dead_ms"] for f in failures if f["recovered_ms"] is not None]
@@ -78,7 +80,8 @@ def compute_metrics(*, total: int, jobs: list[dict], workers: list[dict], result
         "utilization": {w["worker_id"]: utilization(w) for w in workers},
         "imbalance": imbalance([w["busy_ms"] for w in workers if w["worker_id"] in whole_run_workers]),
         "completed": completed,
-        "lost": total - completed,
+        "lost": 0 if stopped else unfinished,
+        "dropped": unfinished if stopped else 0,
         "duplicates": counters.get("duplicates", 0),
         "late_ignored": counters.get("late_ignored", 0),
         "reassigned": counters.get("reassigned", 0),

@@ -60,8 +60,10 @@ def amdahl_curve(f: float, ps: list[int]) -> list[dict]:
     return [{"p": p, "speedup": amdahl_speedup(f, p)} for p in ps]
 
 
-def scalability_results(serial_ms: list[float], times_by_p: dict[int, list[float]], cores: int) -> dict:
-    """Chart-ready results of the scalability experiment."""
+def scalability_results(serial_ms: list[float], times_by_p: dict[int, list[float]], cores_logical: int,
+                        cores_physical: int | None) -> dict:
+    """Chart-ready results of the scalability experiment. `cores` is kept as the logical count for
+    older readers; charts mark `cores_physical` (hyper-threads share a core's execution units)."""
     t_serial = mean(serial_ms)
     points = []
     for p in sorted(times_by_p):
@@ -78,13 +80,15 @@ def scalability_results(serial_ms: list[float], times_by_p: dict[int, list[float
             }
         )
     f = fit_amdahl([(pt["p"], pt["speedup"]) for pt in points])
-    curve_ps = list(range(1, max([*times_by_p, cores, 1]) + 1))
+    curve_ps = list(range(1, max([*times_by_p, cores_physical or cores_logical, 1]) + 1))
     return {
         "serial_ms": t_serial,
         "serial_ms_std": std(serial_ms),
         "points": points,
         "amdahl": {"f": f, "curve": amdahl_curve(f, curve_ps)},
-        "cores": cores,
+        "cores": cores_logical,
+        "cores_logical": cores_logical,
+        "cores_physical": cores_physical,
     }
 
 

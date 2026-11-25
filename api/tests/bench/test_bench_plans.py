@@ -26,7 +26,7 @@ class FakeEngine:
 def test_scalability_plan_matches_planned_runs():
     fake = FakeEngine()
     params = {**ENGINE, "workload": WORKLOAD, "worker_counts": [1, 2, 4], "policy": "least_loaded"}
-    results = plans.scalability(params, fake.run, fake.serial, cores=4)
+    results = plans.scalability(params, fake.run, fake.serial, cores_logical=8, cores_physical=4)
     assert len(fake.calls) == plans.planned_runs("scalability", params) == 8
     assert [round(p["speedup"], 6) for p in results["points"]] == [1.0, 2.0, 4.0]
     assert results["amdahl"]["f"] == 0
@@ -37,7 +37,7 @@ def test_scalability_plan_matches_planned_runs():
 def test_scalability_plan_forces_burst_arrival():
     fake = FakeEngine()
     params = {**ENGINE, "workload": {**WORKLOAD, "arrival": "stream"}, "worker_counts": [2], "policy": "least_loaded"}
-    plans.scalability(params, fake.run, fake.serial, cores=4)
+    plans.scalability(params, fake.run, fake.serial, cores_logical=8, cores_physical=4)
     workloads = [call[0] if "workload" not in call[0] else call[0]["workload"] for call in fake.calls]
     assert [w["arrival"] for w in workloads] == ["burst"] * 4
     assert params["workload"]["arrival"] == "stream"  # the caller's params are not modified

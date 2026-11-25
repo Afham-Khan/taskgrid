@@ -32,7 +32,8 @@ def test_fit_amdahl_clamps_to_unit_interval():
 
 
 def test_scalability_results_shape():
-    results = analysis.scalability_results([1000, 1000], {1: [1000, 1000], 2: [520, 540], 4: [300, 300]}, cores=8)
+    results = analysis.scalability_results([1000, 1000], {1: [1000, 1000], 2: [520, 540], 4: [300, 300]},
+                                          cores_logical=12, cores_physical=6)
     assert results["serial_ms"] == 1000
     assert [pt["p"] for pt in results["points"]] == [1, 2, 4]
     two = results["points"][1]
@@ -41,8 +42,8 @@ def test_scalability_results_shape():
     assert two["t_ms_std"] > 0
     assert results["points"][0]["karp_flatt"] is None
     assert 0 <= results["amdahl"]["f"] <= 1
-    assert [c["p"] for c in results["amdahl"]["curve"]] == list(range(1, 9))
-    assert results["cores"] == 8
+    assert [c["p"] for c in results["amdahl"]["curve"]] == list(range(1, 7))  # up to the physical cores
+    assert (results["cores"], results["cores_logical"], results["cores_physical"]) == (12, 12, 6)
 
 
 def test_policy_row_means():

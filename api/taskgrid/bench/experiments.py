@@ -42,7 +42,7 @@ def planned_runs(kind: str, params: dict) -> int:
     raise ValueError(f"Unknown experiment kind {kind!r}")
 
 
-def scalability(params: dict, run: RunFn, serial: SerialFn, cores: int) -> dict:
+def scalability(params: dict, run: RunFn, serial: SerialFn, cores_logical: int, cores_physical: int | None) -> dict:
     """T_serial once per repeat, then T(p) for every worker count p, all on equal-speed workers.
     Always a burst: with stream arrivals T(p) would measure the arrival rate, not the workers."""
     params = {**params, "workload": {**params["workload"], "arrival": "burst"}}
@@ -52,7 +52,7 @@ def scalability(params: dict, run: RunFn, serial: SerialFn, cores: int) -> dict:
     for count in params["worker_counts"]:
         config = engine_config(params, policy=params["policy"], speeds=[1.0] * count)
         times[count] = [float(run(config, f"p={count} r{r}")["makespan_ms"]) for r in range(1, repeats + 1)]
-    return analysis.scalability_results(serial_ms, times, cores)
+    return analysis.scalability_results(serial_ms, times, cores_logical, cores_physical)
 
 
 def policies(params: dict, run: RunFn) -> dict:

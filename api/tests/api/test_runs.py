@@ -169,6 +169,15 @@ def test_start_run_validation(client, patch, field):
     assert client.get("/api/runs").json()["meta"]["total"] == 0
 
 
+@pytest.mark.parametrize("arrival", ["burst", "stream"])
+def test_null_rate_means_default(arrival):
+    from taskgrid.api.schemas import RunConfigIn
+
+    body = run_config()
+    body["workload"] = {**body["workload"], "arrival": arrival, "rate": None}
+    assert RunConfigIn.model_validate(body).workload.rate == 50.0
+
+
 # Live runs (need the engine)
 
 

@@ -91,7 +91,8 @@ def test_scalability_experiment(client, app):
     data = _run_experiment(client, app, "scalability", {"worker_counts": [1, 2]})
     results = data["results"]
     assert [p["p"] for p in results["points"]] == [1, 2]
-    assert results["serial_ms"] > 0 and results["cores"] >= 1
+    assert results["serial_ms"] > 0 and results["cores"] == results["cores_logical"] >= 1
+    assert 1 <= results["cores_physical"] <= results["cores_logical"]
     assert {"t_ms", "t_ms_std", "speedup", "efficiency", "karp_flatt"} <= set(results["points"][1])
     assert 0 <= results["amdahl"]["f"] <= 1 and results["amdahl"]["curve"]
     assert len(data["run_ids"]) == 2

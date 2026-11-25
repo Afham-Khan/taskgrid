@@ -29,6 +29,12 @@ class WorkloadSpecIn(Strict):
     rate: float = Field(50.0, ge=0.1, le=10000)
     seed: int = Field(42, ge=0, le=2**31 - 1)
 
+    @field_validator("rate", mode="before")
+    @classmethod
+    def _default_rate(cls, rate: object) -> object:
+        """`null` means "not set": burst ignores the rate, a stream uses the default."""
+        return 50.0 if rate is None else rate
+
 
 class FaultSpecIn(Strict):
     at_ms: int = Field(ge=0, le=3_600_000)

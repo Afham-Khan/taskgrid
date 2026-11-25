@@ -85,7 +85,7 @@ def _save(fig, path: Path) -> Path:
 def _core_marker(ax, physical_cores: int | None, ps: list[int]) -> None:
     if physical_cores and min(ps) <= physical_cores <= max(ps):
         ax.axvline(physical_cores, color=REFERENCE, linestyle=":", linewidth=1.5,
-                   label=f"Physical cores ({physical_cores})")
+                   label=f"{physical_cores} physical cores")
 
 
 def _worker_axis(ax, ps: list[int]) -> None:

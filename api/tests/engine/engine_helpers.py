@@ -21,7 +21,7 @@ def process_gone(pid: int) -> bool:
 
 def assert_exactly_once(result):
     assert result.status == "completed"
-    assert result.metrics["lost"] == 0
+    assert result.metrics["lost"] == 0 and result.metrics["dropped"] == 0
     assert result.metrics["completed"] == result.metrics["total"]
     ids = [j["job_id"] for j in result.jobs]
     assert len(ids) == len(set(ids)) == result.metrics["total"]
