@@ -20,6 +20,11 @@ def speedup(t_serial: float, t_parallel: float) -> float:
     return t_serial / t_parallel if t_parallel > 0 else 0.0
 
 
+def speedup_error(s: float, t_ms: float, t_ms_std: float) -> float:
+    """Std of S(p) from the std of T(p) (first-order error propagation: dS/S = dT/T)."""
+    return s * t_ms_std / t_ms if t_ms > 0 else 0.0
+
+
 def efficiency(s: float, p: int) -> float:
     """E(p) = S(p) / p."""
     return s / p

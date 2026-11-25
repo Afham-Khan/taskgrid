@@ -6,8 +6,7 @@ from typing import Any
 
 import psutil
 
-from taskgrid.api.presets import profile_speeds
-from taskgrid.bench import analysis
+from taskgrid.bench import experiments as plans
 from taskgrid.db import repo
 
 log = logging.getLogger("taskgrid.api")
@@ -81,79 +80,29 @@ class ExperimentRunner:
         self.done += 1
         return dict(result.metrics or {})
 
-    def _config(self, *, policy: str, speeds: list[float], faults: list[dict] | None = None) -> dict:
-        p = self.params
-        return {
-            "policy": policy,
-            "workers": [{"speed": s} for s in speeds],
-            "workload": p["workload"],
-            "heartbeat_ms": p["heartbeat_ms"],
-            "timeout_ms": p["timeout_ms"],
-            "auto_restart": False,
-            "faults": faults or [],
-        }
+    def _serial_run(self, workload: dict, label: str) -> float:
+        from taskgrid.engine import run_serial
 
-    # Kinds
+        self._check_cancel()
+        self._progress(label)
+        makespan_ms = float(run_serial(workload).makespan_ms)
+        self.done += 1
+        return makespan_ms
+
+    # Kinds (the plans themselves live in bench/experiments.py, shared with the bench CLI)
 
     def _scalability(self) -> dict:
-        from taskgrid.engine import RunConfig, run_serial
-
-        p = self.params
-        repeats, counts = p["repeats"], p["worker_counts"]
-        self.total = repeats * (1 + len(counts))
-        workload = RunConfig.from_dict(self._config(policy=p["policy"], speeds=[1.0])).workload
-
-        serial_ms = []
-        for r in range(1, repeats + 1):
-            self._check_cancel()
-            self._progress(f"serial r{r}")
-            serial_ms.append(float(run_serial(workload).makespan_ms))
-            self.done += 1
-
-        times: dict[int, list[float]] = {}
-        for count in counts:
-            for r in range(1, repeats + 1):
-                metrics = self._engine_run(self._config(policy=p["policy"], speeds=[1.0] * count), f"p={count} r{r}")
-                times.setdefault(count, []).append(float(metrics["makespan_ms"]))
-
-        results = analysis.scalability_results(serial_ms, times, psutil.cpu_count(logical=True) or 1)
-        self._finish_progress()
-        return results
+        return self._measure(lambda: plans.scalability(
+            self.params, self._engine_run, self._serial_run, psutil.cpu_count(logical=True) or 1))
 
     def _policies(self) -> dict:
-        p = self.params
-        self.total = len(p["profiles"]) * len(p["policies"]) * p["repeats"]
-        rows = []
-        for profile in p["profiles"]:
-            speeds = profile_speeds(profile, p["workers"])
-            for policy in p["policies"]:
-                metrics = [
-                    self._engine_run(self._config(policy=policy, speeds=speeds), f"{policy} {profile} r{r}")
-                    for r in range(1, p["repeats"] + 1)
-                ]
-                rows.append(analysis.policy_row(policy, profile, metrics))
-        self._finish_progress()
-        return {"rows": rows, "workers": p["workers"]}
+        return self._measure(lambda: plans.policies(self.params, self._engine_run))
 
     def _faults(self) -> dict:
-        p = self.params
-        repeats, kills = p["repeats"], p["kill_count"]
-        self.total = repeats * (1 + kills)
-        speeds = [1.0] * p["workers"]
-        scenarios: dict[str, list[dict]] = {"no_fault": []}
-        for r in range(1, repeats + 1):
-            scenarios["no_fault"].append(self._engine_run(self._config(policy=p["policy"], speeds=speeds), f"no_fault r{r}"))
+        return self._measure(lambda: plans.faults(self.params, self._engine_run))
 
-        baseline = sum(m["makespan_ms"] for m in scenarios["no_fault"]) / repeats
-        at_ms = int(baseline * p["at_fraction"])
-        for k in range(1, kills + 1):
-            faults = [{"at_ms": at_ms, "action": "kill", "worker": f"W{i}"} for i in range(1, k + 1)]
-            scenarios[f"kill_{k}"] = [
-                self._engine_run(self._config(policy=p["policy"], speeds=speeds, faults=faults), f"kill_{k} r{r}")
-                for r in range(1, repeats + 1)
-            ]
-        self._finish_progress()
-        return {"rows": analysis.fault_rows(scenarios), "at_ms": at_ms, "workers": p["workers"]}
-
-    def _finish_progress(self) -> None:
+    def _measure(self, plan) -> dict:
+        self.total = plans.planned_runs(self.kind, self.params)
+        results = plan()
         self._progress("done")
+        return results
