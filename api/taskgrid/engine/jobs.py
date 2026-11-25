@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import random
+import threading
 import time
 
 KINDS = ("hash", "primes", "montecarlo", "matmul")
@@ -104,14 +105,17 @@ def _steps_per_ms(kind: str) -> float:
 
 
 _calibration: dict[str, float] | None = None
+_calibration_lock = threading.Lock()
 
 
 def calibrate(force: bool = False) -> dict[str, float]:
-    """Steps of each kind per millisecond on this machine. Measured once per process (~0.2 s)."""
+    """Steps of each kind per millisecond on this machine. Measured once per process (~0.2 s).
+    The lock makes concurrent callers wait for and share one measurement."""
     global _calibration
-    if _calibration is None or force:
-        _calibration = {kind: round(_steps_per_ms(kind), 3) for kind in KINDS}
-    return dict(_calibration)
+    with _calibration_lock:
+        if _calibration is None or force:
+            _calibration = {kind: round(_steps_per_ms(kind), 3) for kind in KINDS}
+        return dict(_calibration)
 
 
 def checksum(results: dict[int, object]) -> str:

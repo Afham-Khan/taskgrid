@@ -10,8 +10,9 @@ PDC concept: fault tolerance (L2).
   so a frozen worker can never wake up and deliver work nobody is waiting for.
 - Recovery: all its outstanding jobs (queued + running) go back to the global queue with
   attempt + 1, and optionally a replacement worker is started.
-- Exactly-once is enforced by the scheduler: the first `done` per job wins, later ones
-  are counted as duplicates.
+- Exactly-once is enforced by the scheduler: once a worker is declared dead, every message
+  still arriving from it is ignored (`late_ignored`), and the first `done` per job wins,
+  later ones are counted as duplicates.
 
 We also record, per failure, when the fault happened, when it was detected and when the
 last of the dead worker's jobs completed elsewhere (detection and recovery time).
@@ -48,11 +49,13 @@ class HeartbeatMonitor:
         self.suspect_after_ms = 2 * heartbeat_ms
         self.timeout_ms = timeout_ms
 
-    def verdict(self, worker, now_ms: float) -> str | None:
-        """Return "killed", "timeout", "suspect" or None (no change)."""
+    def verdict(self, worker, now_ms: float, judge_silence: bool = True) -> str | None:
+        """Return "killed", "timeout", "suspect" or None (no change).
+        `judge_silence=False` when the scheduler has unread messages: a heartbeat may be
+        waiting in the backlog, so silence is not evidence of a failure in that tick."""
         if worker.process is not None and worker.process.exitcode is not None:
             return "killed"
-        if not worker.ready:
+        if not worker.ready or not judge_silence:
             return None
         silence = now_ms - worker.last_heard_ms
         if silence > self.timeout_ms:
@@ -69,16 +72,17 @@ def fence(process) -> None:
 
 
 class FaultManager:
-    """Owns the failure-handling steps; the scheduler supplies three callbacks:
-    `emit(type, **fields)`, `take_back_jobs(worker, now) -> [job ids requeued]` and
-    `restart(worker)` (start a replacement)."""
+    """Owns the failure-handling steps; the scheduler supplies four callbacks:
+    `emit(type, **fields)`, `send(worker, message)`, `take_back_jobs(worker, now) -> [job ids
+    requeued]` and `restart(worker)` (start a replacement)."""
 
     def __init__(self, heartbeat_ms: int, timeout_ms: int, auto_restart: bool, *,
-                 emit: Callable, take_back_jobs: Callable, restart: Callable) -> None:
+                 emit: Callable, send: Callable, take_back_jobs: Callable, restart: Callable) -> None:
         self.monitor = HeartbeatMonitor(heartbeat_ms, timeout_ms)
         self.auto_restart = auto_restart
         self.failures: list[FailureRecord] = []
         self._emit = emit
+        self._send = send
         self._take_back_jobs = take_back_jobs
         self._restart = restart
 
@@ -91,7 +95,7 @@ class FaultManager:
         worker.fault_at_ms = now_ms
         worker.hung = True
         worker.hung_until_ms = None if seconds is None else now_ms + seconds * 1000
-        worker.inbox.put(msg.hang(worker.id, seconds))
+        self._send(worker, msg.hang(worker.id, seconds))
         self._emit("worker.hung", worker=worker.id, seconds=seconds)
 
     # Detection -------------------------------------------------------------
@@ -107,11 +111,11 @@ class FaultManager:
             worker.health = ALIVE
             self._emit("worker.recovered", worker=worker.id)
 
-    def check(self, workers, now_ms: float) -> None:
+    def check(self, workers, now_ms: float, inbox_drained: bool = True) -> None:
         for worker in list(workers):
             if worker.health == DEAD or worker.process is None:
                 continue
-            verdict = self.monitor.verdict(worker, now_ms)
+            verdict = self.monitor.verdict(worker, now_ms, judge_silence=inbox_drained)
             if verdict == "suspect":
                 worker.health = SUSPECT
                 self._emit("worker.suspect", worker=worker.id, silence_ms=round(now_ms - worker.last_heard_ms))
@@ -126,9 +130,9 @@ class FaultManager:
         worker.cause = cause
         fence(worker.process)
         requeued = self._take_back_jobs(worker, now_ms)
+        # With no outstanding jobs there is nothing to recover: recovered_ms stays None, so
+        # such a failure does not pull the mean recovery time towards 0.
         record = FailureRecord(worker.id, cause, worker.fault_at_ms, now_ms, set(requeued))
-        if not requeued:
-            record.recovered_ms = now_ms
         self.failures.append(record)
         detection = None if record.fault_ms is None else round(now_ms - record.fault_ms)
         self._emit("worker.dead", worker=worker.id, cause=cause, outstanding=len(requeued), detection_ms=detection)

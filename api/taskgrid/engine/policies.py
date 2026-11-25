@@ -3,8 +3,9 @@
 PDC concepts: load balancing on heterogeneous workers (L4) and scheduling (L14).
 
 - RoundRobin: static, ignores load and speed. Cheap but blind.
-- LeastLoaded: dynamic, sends each job to the worker with the fewest outstanding jobs,
-  so slow workers naturally receive less work.
+- LeastLoaded: dynamic self-scheduling. Each worker holds at most a small prefetch window
+  of jobs; the rest wait in the global queue and go to the worker with the fewest
+  outstanding jobs as soon as one has room, so slow workers naturally receive less work.
 - WorkStealing: places jobs round robin, then lets idle workers take ("steal") half of the
   queued jobs of the busiest worker. Balancing is driven by the idle workers themselves.
 
@@ -19,6 +20,10 @@ import math
 
 class Policy:
     name = "base"
+    prefetch: int | None = None  # max outstanding jobs per worker; None = dispatch everything at once
+
+    def has_room(self, worker) -> bool:
+        return self.prefetch is None or worker.outstanding < self.prefetch
 
     def pick(self, job: dict, workers: list) -> str | None:
         raise NotImplementedError
@@ -44,7 +49,12 @@ class RoundRobin(Policy):
 
 
 class LeastLoaded(Policy):
+    """Dynamic self-scheduling with a small prefetch window: a worker holds at most PREFETCH
+    jobs (one running, one waiting); the rest stay in the global queue until someone has room.
+    So a fast worker comes back for more often and a slow one rarely, even in a burst."""
     name = "least_loaded"
+    PREFETCH = 2
+    prefetch = PREFETCH
 
     def pick(self, job: dict, workers: list) -> str | None:
         if not workers:

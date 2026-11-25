@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import multiprocessing
 import os
+import queue
 import threading
 import time
 from collections import deque
@@ -90,27 +91,39 @@ def _steal_from_tail(state: WorkerState, n: int) -> list[dict]:
 
 
 def _receive(worker_id: str, state: WorkerState, inbox, outbox) -> None:
-    """Receiver thread: apply scheduler messages to the local state."""
+    """Receiver thread: apply scheduler messages to the local state.
+
+    It never blocks on a freeze: shutdown, hang and speed take effect at once even while
+    frozen (a new hang replaces the current one, counted from now), and assigned jobs are
+    queued. Only replies wait: a steal that arrives while frozen is answered after the freeze.
+    """
+    deferred_steals: list[dict] = []
     while True:
-        message = inbox.get()
-        if message["type"] == msg.SHUTDOWN:
+        try:
+            message = inbox.get(timeout=HANG_POLL_S)
+        except queue.Empty:
+            message = None
+        if message is not None and message["type"] == msg.SHUTDOWN:
             state.stopping.set()
             with state.cond:
                 state.cond.notify_all()
             return
         with state.cond:
-            state.wait_while_hung()
-            kind = message["type"]
-            if kind == msg.ASSIGN:
-                state.queue.extend(message["jobs"])
-            elif kind == msg.STEAL:
-                jobs = _steal_from_tail(state, message["n"])
-                outbox.put(msg.stolen(worker_id, jobs, message["thief"]))
-            elif kind == msg.HANG:
-                seconds = message["seconds"]
-                state.hung_until = float("inf") if seconds is None else time.monotonic() + seconds
-            elif kind == msg.SPEED:
-                state.speed = message["speed"]
+            if message is not None:
+                kind = message["type"]
+                if kind == msg.ASSIGN:
+                    state.queue.extend(message["jobs"])
+                elif kind == msg.STEAL:
+                    deferred_steals.append(message)
+                elif kind == msg.HANG:
+                    seconds = message["seconds"]
+                    state.hung_until = float("inf") if seconds is None else time.monotonic() + seconds
+                elif kind == msg.SPEED:
+                    state.speed = message["speed"]
+            if deferred_steals and not state.is_hung():
+                for steal in deferred_steals:
+                    outbox.put(msg.stolen(worker_id, _steal_from_tail(state, steal["n"]), steal["thief"]))
+                deferred_steals.clear()
             state.cond.notify_all()
 
 

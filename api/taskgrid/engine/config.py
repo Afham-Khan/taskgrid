@@ -20,6 +20,12 @@ SIZE_DISTS = ("fixed", "uniform", "skewed")
 ARRIVALS = ("burst", "stream")
 FAULT_ACTIONS = ("kill", "hang")
 WORKER_ID = re.compile(r"^W[1-9][0-9]*$")
+MIN_TIMEOUT_MS, MAX_TIMEOUT_MS = 500, 60000
+
+
+def min_timeout_ms(heartbeat_ms: int) -> int:
+    """Smallest allowed heartbeat timeout: 4 missed heartbeats, and never under 500 ms."""
+    return max(4 * heartbeat_ms, MIN_TIMEOUT_MS)
 
 
 def _check(condition: bool, message: str) -> None:
@@ -134,8 +140,10 @@ class RunConfig:
         _check(isinstance(self.workload, WorkloadSpec), "workload must be a WorkloadSpec")
         _check(_is_int(self.heartbeat_ms) and 20 <= self.heartbeat_ms <= 5000,
                "heartbeat_ms must be an integer from 20 to 5000")
-        _check(_is_int(self.timeout_ms) and 2 * self.heartbeat_ms < self.timeout_ms <= 60000,
-               "timeout_ms must be an integer greater than 2 x heartbeat_ms and at most 60000")
+        floor = min_timeout_ms(self.heartbeat_ms)
+        _check(_is_int(self.timeout_ms) and floor <= self.timeout_ms <= MAX_TIMEOUT_MS,
+               f"timeout_ms must be an integer from max(4 x heartbeat_ms, {MIN_TIMEOUT_MS}) = {floor} "
+               f"to {MAX_TIMEOUT_MS}, so a busy machine is not mistaken for a dead worker")
         _check(isinstance(self.auto_restart, bool), "auto_restart must be true or false")
         _check(isinstance(self.faults, list) and all(isinstance(f, FaultSpec) for f in self.faults),
                "faults must be a list of FaultSpec items")

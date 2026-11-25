@@ -5,12 +5,16 @@ tolerance (L2), MIMD (L7).
 
 The scheduler owns the global queue and a mirror of every worker's local queue. Its loop:
 
-1. wait up to 5 ms for a message from the shared outbox (no busy spinning), then drain it;
+1. wait up to 5 ms for a message from the shared outbox (no busy spinning), then drain it
+   (messages from a worker already declared dead are ignored);
 2. apply commands from other threads (kill, hang, speed, add worker);
 3. release jobs whose arrival time has come, fire scheduled faults;
-4. check heartbeats (suspect / dead, fencing, re-queue);
+4. check heartbeats (suspect / dead, fencing, re-queue), skipped for silence when the
+   drain left messages unread;
 5. dispatch the global queue with the policy, and let idle workers steal;
-6. finish when every job has completed exactly once.
+6. finish when every job has completed exactly once;
+7. outside the lock, put this tick's messages on the worker inboxes, deliver events, and
+   start the processes of added or restarted workers.
 
 All state is changed by this one thread while it holds `_lock`; other threads only read
 it through `snapshot()` (under the same lock) or send commands through a queue.
@@ -104,6 +108,7 @@ class WorkerRecord:
     died_at_ms: float | None = None
     cause: str | None = None
     steal_victim: str | None = None
+    steal_sent_ms: float = 0.0
     final_state: str | None = None
 
     @property
@@ -169,12 +174,15 @@ class EngineRun:
                       for p in self._planned}
         self._global_queue: deque[int] = deque()
         self._workers: dict[str, WorkerRecord] = {}
+        self._to_spawn: list[WorkerRecord] = []
+        self._outgoing: list[tuple[object, dict]] = []
         self._worker_count = 0
         for spec in self.config.workers:
             self._new_worker_record(spec.speed)
         self._initial_ids = set(self._workers)
         self._outbox = None
-        self._counters = {"completed": 0, "duplicates": 0, "reassigned": 0, "steals": 0, "stolen_jobs": 0}
+        self._counters = {"completed": 0, "duplicates": 0, "late_ignored": 0, "reassigned": 0, "steals": 0,
+                          "stolen_jobs": 0}
         self._latencies: list[float] = []
         self._events: list[dict] = []
         self._pending_events: list[dict] = []
@@ -182,12 +190,17 @@ class EngineRun:
         self._next_fault = 0
         self._fault_manager = FaultManager(
             self.config.heartbeat_ms, self.config.timeout_ms, self.config.auto_restart,
-            emit=self._emit, take_back_jobs=self._take_back_jobs, restart=self._restart)
+            emit=self._emit, send=self._send, take_back_jobs=self._take_back_jobs, restart=self._restart)
 
     # ------------------------------------------------------------------ public API
     @property
     def status(self) -> str:
         return self._status
+
+    @property
+    def thread_alive(self) -> bool:
+        """True while the scheduler thread runs (used by the API as a safety check)."""
+        return self._thread is not None and self._thread.is_alive()
 
     def start(self) -> None:
         if self._thread is not None:
@@ -207,19 +220,16 @@ class EngineRun:
         return self._result
 
     def kill_worker(self, worker_id: str) -> None:
-        self._require_live_worker(worker_id)
-        self._commands.put(("kill", worker_id))
+        self._command_live_worker("kill", worker_id)
 
     def hang_worker(self, worker_id: str, seconds: float | None = None) -> None:
         if seconds is not None and not (isinstance(seconds, (int, float)) and seconds > 0):
             raise ValueError("seconds must be null or a number > 0")
-        self._require_live_worker(worker_id)
-        self._commands.put(("hang", worker_id, seconds))
+        self._command_live_worker("hang", worker_id, seconds)
 
     def set_speed(self, worker_id: str, speed: float) -> None:
         speed = check_speed(speed)
-        self._require_live_worker(worker_id)
-        self._commands.put(("speed", worker_id, speed))
+        self._command_live_worker("speed", worker_id, speed)
 
     def add_worker(self, speed: float = 1.0) -> str:
         speed = check_speed(speed)
@@ -228,7 +238,7 @@ class EngineRun:
             if self._live_worker_count() >= MAX_WORKERS:
                 raise ValueError(f"at most {MAX_WORKERS} workers can be alive")
             worker = self._new_worker_record(speed)
-        self._commands.put(("add", worker.id))
+            self._commands.put(("add", worker.id))
         return worker.id
 
     def snapshot(self) -> dict:
@@ -268,20 +278,42 @@ class EngineRun:
             with self._lock:
                 self._finish("failed", error=str(exc))
         finally:
-            self._flush_events()
-            self._shutdown_workers()
-            with self._lock:
-                self._result = self._build_result()
-            self._finished.set()
+            try:
+                self._clean_up()
+            finally:
+                self._finished.set()  # wait() must always return, or the API would stay busy forever
+
+    def _clean_up(self) -> None:
+        """Each step is guarded on its own: one failing step must not skip the others."""
+        for step in (self._flush_events, self._shutdown_workers, self._store_result):
+            try:
+                step()
+            except Exception:
+                log.exception("engine clean-up step %s failed", step.__name__)
+        if self._result is None:
+            self._result = self._fallback_result()
+
+    def _store_result(self) -> None:
+        with self._lock:
+            self._result = self._build_result()
+
+    def _fallback_result(self) -> RunResult:
+        """Minimal result when the full one could not be built: the run counts as failed."""
+        self._status = "failed"
+        if self._end_ms is None:
+            self._end_ms = self._now()
+        completed = self._counters["completed"]
+        metrics = {"total": len(self._jobs), "completed": completed, "lost": len(self._jobs) - completed}
+        return RunResult("failed", metrics, [], [], list(self._events))
 
     def _startup(self) -> None:
         """Start every worker in parallel and wait for all `ready` messages before t = 0,
-        so process start-up time is not counted in the makespan."""
+        so process start-up time is not counted in the makespan. Processes are started
+        without holding the lock, so snapshot() never waits for the OS."""
         self._units_per_ms = self._units_per_ms or calibrate()
         self._outbox = self._ctx.Queue()
-        with self._lock:
-            for worker in self._workers.values():
-                self._spawn(worker)
+        for worker in list(self._workers.values()):
+            self._spawn(worker)
         waiting = set(self._workers)
         deadline = time.monotonic() + STARTUP_TIMEOUT_S
         while waiting:
@@ -316,22 +348,33 @@ class EngineRun:
                     self._handle(message)
                     drained += 1
                     message = self._receive(None) if drained < MAX_DRAIN else None
+                backlog = drained >= MAX_DRAIN  # unread messages may include heartbeats
                 now = self._now()
                 self._apply_commands(now)
                 self._release_arrivals(now)
                 self._fire_scheduled_faults(now)
-                self._fault_manager.check(self._workers.values(), now)
+                self._fault_manager.check(self._workers.values(), now, inbox_drained=not backlog)
                 self._dispatch()
-                self._try_steals()
+                self._try_steals(now)
                 self._update_status()
                 if self._stop_requested:
                     self._finish("stopped")
                 elif self._counters["completed"] == len(self._jobs):
                     self._finish("completed")
                 finished = self._status not in ACTIVE_STATUSES
+            self._send_outgoing()
             self._flush_events()
             if finished:
                 return
+            self._start_new_workers()
+
+    def _start_new_workers(self) -> None:
+        """Start processes for workers added or restarted this tick. The record was reserved
+        under the lock; the slow process start happens outside it, then the worker is live."""
+        with self._lock:
+            pending, self._to_spawn = self._to_spawn, []
+        for worker in pending:
+            self._spawn(worker)
 
     def _wait_time(self) -> float:
         if self._next_arrival < len(self._planned):
@@ -352,6 +395,12 @@ class EngineRun:
     def _handle(self, message: dict) -> None:
         worker = self._workers.get(message.get("worker"))
         if worker is None:
+            return
+        if worker.is_dead:
+            # Fencing, message side: a worker declared dead no longer exists for us. Its jobs
+            # were already re-queued, so a late `done` (sent before the process was
+            # terminated) must not count, and its completed/busy_ms stay as they were at death.
+            self._counters["late_ignored"] += 1
             return
         now = self._now()
         self._fault_manager.heard_from(worker, now)
@@ -418,7 +467,7 @@ class EngineRun:
             thief.queue[job_id] = None
             self._jobs[job_id].steals += 1
             self._emit("job.assigned", job=job_id, worker=thief.id, reason="steal")
-        thief.inbox.put(msg.assign(thief.id, [self._jobs[j].job() for j in moved]))
+        self._send(thief, msg.assign(thief.id, [self._jobs[j].job() for j in moved]))
         self._counters["steals"] += 1
         self._counters["stolen_jobs"] += len(moved)
         self._emit("steal", thief=thief.id, victim=victim.id, jobs=moved)
@@ -432,12 +481,13 @@ class EngineRun:
                 return
             worker = self._workers[worker_id]
             if command == "add":
-                self._spawn(worker)
+                self._to_spawn.append(worker)
                 self._emit("worker.added", worker=worker.id, speed=worker.speed, reason="manual")
             elif command == "speed":
                 if not worker.is_dead:
-                    worker.speed = args[0]
-                    worker.inbox.put(msg.speed(worker.id, args[0]))
+                    worker.speed = args[0]  # a worker not started yet will start at this speed
+                    if worker.inbox is not None:
+                        self._send(worker, msg.speed(worker.id, args[0]))
                     self._emit("worker.speed", worker=worker.id, speed=args[0])
             else:
                 self._inject_fault(command, worker_id, args[0] if args else None, "manual", now)
@@ -472,35 +522,44 @@ class EngineRun:
         return sorted((w for w in self._workers.values() if w.placeable), key=lambda w: w.num)
 
     def _dispatch(self) -> None:
-        """Hand every job in the global queue to the worker chosen by the policy."""
+        """Hand jobs from the global queue to the workers chosen by the policy.
+        Round robin and work stealing place every job at once; least loaded only fills each
+        worker up to its prefetch window, the rest wait here for the next free slot."""
         workers = self._placeable_workers()
         if not workers or not self._global_queue:
             return
         batches: dict[str, list[dict]] = {}
         while self._global_queue:
+            with_room = [w for w in workers if self._policy.has_room(w)]
+            if not with_room:
+                break
             record = self._jobs[self._global_queue.popleft()]
             if record.completed_ms is not None:
                 continue  # an earlier attempt already finished it
-            worker = self._workers[self._policy.pick(record.job(), workers)]
+            worker = self._workers[self._policy.pick(record.job(), with_room)]
             worker.queue[record.id] = None
             batches.setdefault(worker.id, []).append(record.job())
             self._emit("job.assigned", job=record.id, worker=worker.id, reason="retry" if record.retry else "policy")
             record.retry = False
         for worker_id, jobs in batches.items():
-            self._workers[worker_id].inbox.put(msg.assign(worker_id, jobs))
+            self._send(self._workers[worker_id], msg.assign(worker_id, jobs))
 
-    def _try_steals(self) -> None:
-        """Work stealing: offer every idle worker (one steal in flight each) a victim."""
+    def _try_steals(self, now: float) -> None:
+        """Work stealing: offer every idle worker (one steal in flight each) a victim.
+        A steal with no reply after the suspect threshold is given up, so a thief is not
+        kept idle by a victim that froze (a frozen worker answers nothing)."""
         workers = self._placeable_workers()
         for thief in workers:
+            if thief.steal_victim is not None and now - thief.steal_sent_ms > self._fault_manager.monitor.suspect_after_ms:
+                thief.steal_victim = None  # a late `stolen` reply is still handled safely
             if thief.outstanding or thief.steal_victim is not None:
                 continue
             choice = self._policy.on_idle(thief, workers)
             if choice is None:
                 continue
             victim_id, n = choice
-            self._workers[victim_id].inbox.put(msg.steal(victim_id, n, thief.id))
-            thief.steal_victim = victim_id
+            self._send(self._workers[victim_id], msg.steal(victim_id, n, thief.id))
+            thief.steal_victim, thief.steal_sent_ms = victim_id, now
 
     def _update_status(self) -> None:
         if self._status not in ("running", "stalled"):
@@ -537,7 +596,7 @@ class EngineRun:
         if self._live_worker_count() >= MAX_WORKERS:
             return
         worker = self._new_worker_record(dead.speed)
-        self._spawn(worker)
+        self._to_spawn.append(worker)  # started outside the lock, see _start_new_workers
         self._emit("worker.added", worker=worker.id, speed=worker.speed, reason="restart", replaces=dead.id)
 
     # ------------------------------------------------------------------ helpers
@@ -553,6 +612,18 @@ class EngineRun:
             self._events.append(event)
         if self._on_event is not None:
             self._pending_events.append(event)
+
+    def _send(self, worker: WorkerRecord, message: dict) -> None:
+        """Queue a message to a worker; it is put on the worker's inbox after the lock is released."""
+        self._outgoing.append((worker.inbox, message))
+
+    def _send_outgoing(self) -> None:
+        """Deliver this tick's messages outside the lock (a first put() on a multiprocessing
+        queue starts its feeder thread, which must not hold up snapshot())."""
+        with self._lock:
+            outgoing, self._outgoing = self._outgoing, []
+        for inbox, message in outgoing:
+            inbox.put(message)
 
     def _flush_events(self) -> None:
         """Deliver events outside the lock, so a slow or failing callback cannot block or crash us."""
@@ -571,12 +642,14 @@ class EngineRun:
         return worker
 
     def _spawn(self, worker: WorkerRecord) -> None:
-        worker.inbox = self._ctx.Queue()
-        worker.process = self._ctx.Process(
+        """Start the worker's process (slow: call without holding the lock), then register it."""
+        inbox = self._ctx.Queue()
+        process = self._ctx.Process(
             target=worker_main, name=f"taskgrid-{worker.id}", daemon=True,
-            args=(worker.id, worker.inbox, self._outbox, worker.speed, self.config.heartbeat_ms, self._units_per_ms))
-        worker.process.start()
-        worker.pid = worker.process.pid
+            args=(worker.id, inbox, self._outbox, worker.speed, self.config.heartbeat_ms, self._units_per_ms))
+        process.start()
+        with self._lock:
+            worker.inbox, worker.process, worker.pid = inbox, process, process.pid
 
     def _live_worker_count(self) -> int:
         return sum(1 for w in self._workers.values() if not w.is_dead)
@@ -585,7 +658,9 @@ class EngineRun:
         if self._status not in ("running", "stalled"):
             raise RuntimeError(f"run is {self._status}, not running")
 
-    def _require_live_worker(self, worker_id: str) -> None:
+    def _command_live_worker(self, command: str, worker_id: str, *args) -> None:
+        """Check and enqueue under one lock hold, so the run cannot finish in between
+        (the scheduler applies commands and decides to finish while holding the same lock)."""
         with self._lock:
             self._require_running()
             worker = self._workers.get(worker_id)
@@ -593,6 +668,7 @@ class EngineRun:
                 raise KeyError(worker_id)
             if worker.is_dead:
                 raise ValueError(f"worker {worker_id} is already dead")
+            self._commands.put((command, worker_id, *args))
 
     def _finish(self, status: str, error: str | None = None) -> None:
         if self._status not in ACTIVE_STATUSES:
@@ -628,12 +704,15 @@ class EngineRun:
         with self._lock:
             workers = [w for w in self._workers.values() if w.process is not None]
         for worker in workers:
-            if not worker.process.is_alive():
-                continue
-            if worker.hung:
-                worker.process.kill()  # a frozen worker cannot read its inbox
-            else:
-                worker.inbox.put(msg.shutdown(worker.id))
+            try:
+                if not worker.process.is_alive():
+                    continue
+                if worker.hung:
+                    worker.process.kill()  # a frozen worker cannot read its inbox
+                else:
+                    worker.inbox.put(msg.shutdown(worker.id))
+            except Exception:
+                log.exception("could not ask %s to shut down", worker.id)
         deadline = time.monotonic() + SHUTDOWN_GRACE_S
         for worker in workers:
             worker.process.join(max(0.0, deadline - time.monotonic()))
@@ -643,8 +722,11 @@ class EngineRun:
                 worker.process.join(1.0)
         for q in [w.inbox for w in workers] + [self._outbox]:
             if q is not None:
-                q.cancel_join_thread()
-                q.close()
+                try:
+                    q.cancel_join_thread()
+                    q.close()
+                except Exception:
+                    log.exception("could not close a queue")
 
     def _build_result(self) -> RunResult:
         end = self._end_ms if self._end_ms is not None else self._now()

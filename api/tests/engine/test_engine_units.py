@@ -20,6 +20,8 @@ def test_config_round_trip():
                        faults=[FaultSpec(at_ms=100, action="hang", worker="W2", seconds=1.5)])
     assert RunConfig.from_dict(config.to_dict()) == config
     assert RunConfig.from_dict({}) == RunConfig()
+    assert RunConfig(heartbeat_ms=100, timeout_ms=500).timeout_ms == 500
+    assert RunConfig(heartbeat_ms=250, timeout_ms=1000).timeout_ms == 1000
 
 
 @pytest.mark.parametrize("data, message", [
@@ -37,6 +39,8 @@ def test_config_round_trip():
     ({"workload": {"rate": 0}}, "rate"),
     ({"heartbeat_ms": 5}, "heartbeat_ms"),
     ({"heartbeat_ms": 250, "timeout_ms": 400}, "timeout_ms"),
+    ({"heartbeat_ms": 250, "timeout_ms": 999}, "timeout_ms"),  # below 4 x heartbeat
+    ({"heartbeat_ms": 50, "timeout_ms": 300}, "timeout_ms"),  # below the 500 ms floor
     ({"auto_restart": "yes"}, "auto_restart"),
     ({"faults": [{"at_ms": -1, "action": "kill", "worker": "W1"}]}, "at_ms"),
     ({"faults": [{"at_ms": 10, "action": "explode", "worker": "W1"}]}, "action"),
@@ -184,6 +188,127 @@ def test_first_done_wins_later_ones_are_duplicates():
     assert run._counters["completed"] == 1
     assert run._counters["duplicates"] == 1
     assert run._jobs[1].result == "first" and run._jobs[1].worker_id == "W1"
+
+
+class FakeInbox:
+    def __init__(self):
+        self.messages = []
+
+    def put(self, message):
+        self.messages.append(message)
+
+
+def _ready_run(policy="round_robin", workers=2, count=3, **config) -> EngineRun:
+    """An EngineRun whose workers are 'ready' without real processes (inboxes are recorded)."""
+    run = EngineRun(RunConfig(policy=policy, workers=[WorkerSpec() for _ in range(workers)],
+                              workload=WorkloadSpec(count=count), **config))
+    run._t0 = time.perf_counter()
+    run._release_arrivals(0)
+    for worker in run._workers.values():
+        worker.ready, worker.inbox = True, FakeInbox()
+    return run
+
+
+def test_messages_from_a_dead_worker_are_ignored():
+    run = _ready_run()
+    w1 = run._workers["W1"]
+    run._handle(msg.started("W1", 1, expected_ms=5))
+    run._handle(msg.done("W1", 2, "early", 1.0, 4.0))
+    run._fault_manager.declare_dead(w1, "timeout", run._now())
+    completed, busy_ms = w1.completed, w1.busy_ms
+    run._handle(msg.done("W1", 1, "late", 1.0, 9.0))  # finished just as it was declared dead
+    run._handle(msg.heartbeat("W1", 0, None, 2, 7))
+    assert run._counters["late_ignored"] == 2
+    assert (w1.completed, w1.busy_ms) == (completed, busy_ms) == (1, 4.0)
+    assert run._jobs[1].completed_ms is None and run._jobs[1].attempt == 1  # re-queued, still waiting
+    assert run._counters["duplicates"] == 0 and run._counters["completed"] == 1
+    run._handle(msg.done("W2", 1, "retry", 1.0, 1.0))
+    assert run._jobs[1].result == "retry" and run._jobs[1].worker_id == "W2"
+
+
+def test_least_loaded_keeps_jobs_in_global_queue_beyond_prefetch():
+    run = _ready_run("least_loaded", workers=3, count=20)
+    run._dispatch()
+    assert [w.outstanding for w in run._workers.values()] == [LeastLoaded.PREFETCH] * 3
+    assert len(run._global_queue) == 20 - 3 * LeastLoaded.PREFETCH
+    assert run.snapshot()["global_queue_len"] == 14 and len(run.snapshot()["global_queue"]) == 14
+    run._handle(msg.done("W2", next(iter(run._workers["W2"].queue)), "r", 1.0, 1.0))  # W2 has room again
+    run._dispatch()
+    assert run._workers["W2"].outstanding == LeastLoaded.PREFETCH and len(run._global_queue) == 13
+
+
+@pytest.mark.parametrize("policy", ["round_robin", "work_stealing"])
+def test_other_policies_dispatch_everything_at_once(policy):
+    run = _ready_run(policy, workers=3, count=20)
+    run._dispatch()
+    assert not run._global_queue and sum(w.outstanding for w in run._workers.values()) == 20
+
+
+def test_silence_is_not_judged_while_messages_are_unread():
+    run = _ready_run(heartbeat_ms=100, timeout_ms=500)
+    for worker in run._workers.values():
+        worker.process = SimpleNamespace(exitcode=None, is_alive=lambda: True, kill=lambda: None)
+    run._fault_manager.check(run._workers.values(), 10_000, inbox_drained=False)
+    assert not run._fault_manager.failures and all(w.health == "alive" for w in run._workers.values())
+    run._fault_manager.check(run._workers.values(), 10_000)
+    assert len(run._fault_manager.failures) == 2
+
+
+def test_failure_without_outstanding_jobs_has_no_recovery_time():
+    run = _ready_run(count=1)
+    w2 = run._workers["W2"]
+    w2.process = SimpleNamespace(exitcode=None, is_alive=lambda: False)
+    run._fault_manager.declare_dead(w2, "killed", run._now())
+    assert run._fault_manager.failures[0].recovered_ms is None
+    metrics = run._build_result().metrics
+    assert metrics["failures"] == 1 and metrics["recovery_ms"] is None and metrics["late_ignored"] == 0
+
+
+def test_hang_and_speed_apply_at_once_even_while_frozen():
+    import queue
+    import threading
+
+    from taskgrid.engine.worker import WorkerState, _receive
+
+    state, inbox, outbox = WorkerState(1.0), queue.Queue(), queue.Queue()
+    receiver = threading.Thread(target=_receive, args=("W1", state, inbox, outbox), daemon=True)
+    receiver.start()
+    inbox.put(msg.assign("W1", [msg.make_job(i, "hash", 5) for i in range(1, 5)]))
+    inbox.put(msg.hang("W1", None))
+    inbox.put(msg.steal("W1", 2, "W2"))
+    inbox.put(msg.speed("W1", 0.5))
+    inbox.put(msg.hang("W1", 0.3))  # replaces the endless freeze, counted from now
+    begin = time.monotonic()
+    stolen = outbox.get(timeout=5)  # the steal reply waits for the freeze to end
+    assert 0.2 < time.monotonic() - begin < 2
+    assert stolen["type"] == msg.STOLEN and stolen["job_ids"] == [3, 4] and state.speed == 0.5
+    inbox.put(msg.hang("W1", None))
+    inbox.put(msg.shutdown("W1"))
+    receiver.join(2)
+    assert not receiver.is_alive() and state.stopping.is_set()
+
+
+def test_concurrent_calibration_measures_once(monkeypatch):
+    import threading
+
+    from taskgrid.engine import jobs
+
+    calls = []
+
+    def slow_measure(kind):
+        calls.append(kind)
+        time.sleep(0.02)
+        return 100.0
+
+    monkeypatch.setattr(jobs, "_calibration", None)
+    monkeypatch.setattr(jobs, "_steps_per_ms", slow_measure)
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(jobs.calibrate())) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(calls) == sorted(KINDS) and len(results) == 4 and all(r == results[0] for r in results)
 
 
 def test_public_methods_validate_input():

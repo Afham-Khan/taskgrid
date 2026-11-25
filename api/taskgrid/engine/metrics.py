@@ -62,7 +62,7 @@ def utilization(worker: dict) -> float:
 def compute_metrics(*, total: int, jobs: list[dict], workers: list[dict], results: dict[int, object],
                     counters: dict, failures: list[dict], whole_run_workers: set[str]) -> dict:
     """`jobs`/`workers` are the run_jobs/run_workers rows, `results` maps job id -> result,
-    `counters` holds duplicates, reassigned, steals and stolen_jobs, `failures` holds
+    `counters` holds duplicates, late_ignored, reassigned, steals and stolen_jobs, `failures` holds
     FailureRecord dicts, `whole_run_workers` are the ids alive from start to end."""
     done = [j for j in jobs if j["completed_ms"] is not None]
     completed = len(done)
@@ -80,6 +80,7 @@ def compute_metrics(*, total: int, jobs: list[dict], workers: list[dict], result
         "completed": completed,
         "lost": total - completed,
         "duplicates": counters.get("duplicates", 0),
+        "late_ignored": counters.get("late_ignored", 0),
         "reassigned": counters.get("reassigned", 0),
         "steals": counters.get("steals", 0),
         "stolen_jobs": counters.get("stolen_jobs", 0),

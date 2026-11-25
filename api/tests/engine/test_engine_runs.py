@@ -3,7 +3,7 @@
 import pytest
 
 from engine_helpers import assert_exactly_once, make_config, process_gone, wait_until, worker_state
-from taskgrid.engine import EngineRun, FaultSpec, run_blocking, run_serial
+from taskgrid.engine import EngineRun, FaultSpec, WorkloadSpec, run_blocking, run_serial
 
 TIMEOUT = 60
 
@@ -106,6 +106,71 @@ def test_least_loaded_beats_round_robin_with_one_slow_worker(units_per_ms):
 
     round_robin, least_loaded = makespan("round_robin"), makespan("least_loaded")
     assert least_loaded < 0.8 * round_robin
+
+
+def test_least_loaded_beats_round_robin_on_a_burst(units_per_ms):
+    """All jobs at t = 0: round robin splits them evenly, least loaded hands them out as workers free up."""
+    def run(policy):
+        config = make_config(policy, speeds=(1.0, 1.0, 1.0, 0.2), kind="hash", count=120, size_dist="uniform",
+                             mean_units=20, arrival="burst", seed=3)
+        result = run_blocking(config, timeout=TIMEOUT, units_per_ms=units_per_ms)
+        assert_exactly_once(result)
+        return result.metrics["makespan_ms"], _worker(result, "W4")["completed"]
+
+    (rr_makespan, rr_slow), (ll_makespan, ll_slow) = run("round_robin"), run("least_loaded")
+    assert rr_slow == 30  # a quarter of the jobs, whatever the speed
+    assert ll_makespan < 0.7 * rr_makespan
+    assert ll_slow <= 15
+
+
+@pytest.mark.parametrize("seconds", [0.45, 0.5, 0.55])
+def test_worker_waking_up_at_the_timeout_never_delivers_results(seconds, units_per_ms):
+    """A freeze about as long as the timeout: the worker may wake up and send `done` just as it
+    is declared dead. Those messages must be ignored, never accepted or counted as duplicates."""
+    for attempt in range(2):
+        config = make_config("round_robin", speeds=(1.0, 1.0, 1.0), kind="hash", count=300, size_dist="fixed",
+                             mean_units=5, seed=attempt)
+        config.heartbeat_ms, config.timeout_ms = 100, 500
+        config.faults = [FaultSpec(at_ms=100, action="hang", worker="W2", seconds=seconds)]
+        result = run_blocking(config, timeout=TIMEOUT, units_per_ms=units_per_ms)
+        assert_exactly_once(result)
+        assert result.metrics["duplicates"] == 0
+        assert result.metrics["checksum"] == run_serial(config.workload, units_per_ms).checksum
+        w2 = _worker(result, "W2")
+        if w2["died_at_ms"] is None:
+            continue  # woke up just in time: a recovery, not a failure
+        credited = [j for j in result.jobs if j["worker_id"] == "W2"]
+        assert all(j["completed_ms"] <= w2["died_at_ms"] for j in credited)
+        assert w2["completed"] == len(credited)
+
+
+def test_engine_clean_up_failure_still_finishes_the_run(units_per_ms, monkeypatch):
+    def broken(self):
+        raise RuntimeError("metrics exploded")
+
+    monkeypatch.setattr(EngineRun, "_build_result", broken)
+    run = _start(make_config("round_robin", count=20), units_per_ms)
+    pids = [w["pid"] for w in run.snapshot()["workers"]]
+    result = run.wait(TIMEOUT)
+    assert result.status == "failed" and run.status == "failed"
+    assert result.metrics["total"] == 20
+    assert all(process_gone(pid) for pid in pids)
+
+
+def test_serial_baseline_in_its_own_process_matches_and_cancels(units_per_ms):
+    import threading
+    import time
+
+    from taskgrid.engine import SerialCancelled, run_serial_isolated
+
+    spec = WorkloadSpec(kind="mixed", count=30, mean_units=5, seed=4)
+    assert run_serial_isolated(spec, units_per_ms).checksum == run_serial(spec, units_per_ms).checksum
+    cancel = threading.Event()
+    threading.Timer(0.3, cancel.set).start()
+    begin = time.monotonic()
+    with pytest.raises(SerialCancelled):
+        run_serial_isolated(WorkloadSpec(kind="hash", count=5000, mean_units=500), units_per_ms, cancel=cancel)
+    assert time.monotonic() - begin < 5
 
 
 def test_auto_restart_spawns_a_replacement(units_per_ms):
