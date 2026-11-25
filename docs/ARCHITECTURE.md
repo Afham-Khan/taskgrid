@@ -52,6 +52,9 @@ API process
 - Windows uses the `spawn` start method, so every process target is a top-level function and
   every message is a plain picklable dict.
 - Only one run (live run or experiment) uses the CPU at a time. The API enforces this.
+- The scheduler thread changes its state while holding one lock. It puts messages on worker
+  inboxes, calls the event callback and starts worker processes only after releasing it, so
+  `snapshot()` (from the API) never waits for the OS.
 
 ### 2.2 Messages (`engine/messages.py`)
 
@@ -64,6 +67,11 @@ Worker → scheduler: `ready {pid}`, `heartbeat {queued, running, completed, seq
 `started {job_id, expected_ms}`, `done {job_id, result, cpu_ms, wall_ms}`,
 `stolen {thief, job_ids: [...], jobs: [Job]}` (may be empty), `idle {}`.
 `thief` travels with the steal so the reply is credited correctly even if the thief died meanwhile.
+
+A worker's receiver thread never blocks: `hang`, `speed` and `shutdown` take effect at once, even
+while the worker is frozen (a new `hang` replaces the current one, counted from now; `None` =
+until killed), and `assign` jobs are queued. Only replies wait: a `steal` received while frozen
+is answered when the freeze ends. While frozen the worker sends no heartbeats and runs no jobs.
 
 `Job` = `{id: int, kind: str, units: int, attempt: int}`.
 
@@ -91,12 +99,19 @@ Each worker keeps a local FIFO queue.
 
 | Policy | Rule |
 |---|---|
-| `round_robin` | Next alive worker in turn. Ignores load and speed. |
-| `least_loaded` | Alive worker with the fewest outstanding jobs (queued + running), as tracked by the scheduler. Ties go to the lowest id. |
-| `work_stealing` | Placement is round robin. When a worker reports `idle`, the scheduler picks the alive worker with the most queued (not started) jobs (must be ≥ 2) and sends it `steal {n = ceil(queued / 2)}`. The victim removes up to `n` jobs from the **tail** of its queue and replies `stolen`; the scheduler assigns them to the thief. One steal in flight per thief. |
+| `round_robin` | Next alive worker in turn. Ignores load and speed. Every job is placed as soon as it arrives. |
+| `least_loaded` | **Dynamic self-scheduling with a small prefetch window.** A worker holds at most `PREFETCH = 2` outstanding jobs (queued + running, as tracked by the scheduler): one running, one ready so it never waits for the scheduler. Further jobs stay in the **global queue** and are dispatched on later ticks, as soon as some worker has room, to the alive worker with the fewest outstanding jobs (ties to the lowest id). So a fast worker comes back for work often and a slow one rarely, even when all jobs arrive at t = 0. |
+| `work_stealing` | Placement is round robin, every job at once. When a worker is idle, the scheduler picks the alive worker with the most queued (not started) jobs (must be ≥ 2) and sends it `steal {n = ceil(queued / 2)}`. The victim removes up to `n` jobs from the **tail** of its queue and replies `stolen`; the scheduler assigns them to the thief. One steal in flight per thief; a steal with no reply after `2 × heartbeat_ms` is given up (a frozen victim answers nothing), and a late reply is still handled. |
 
-A policy is a small class with `pick(job, workers) -> worker_id` and, for work stealing,
-`on_idle(thief, workers) -> (victim, n) | None`. Adding a policy means adding one class.
+The contrast is the point of the policies experiment: round robin and work stealing push all
+jobs out immediately (static placement, then repair by stealing); least loaded keeps them
+centrally and hands them out on demand. With least loaded, `global_queue` in the snapshot holds
+the jobs waiting for a free slot; with the other two it only holds jobs waiting for an alive
+worker (e.g. re-queued jobs while the run is stalled).
+
+A policy is a small class with `pick(job, workers) -> worker_id`, an optional `prefetch` limit
+and, for work stealing, `on_idle(thief, workers) -> (victim, n) | None`. Adding a policy means
+adding one class.
 
 ### 2.5 Fault tolerance (`engine/fault.py`)
 
@@ -105,15 +120,25 @@ A policy is a small class with `pick(job, workers) -> worker_id` and, for work s
   `hung` while an injected freeze has not yet timed out (shown as "Frozen" in the UI).
   `suspect` after `2 × heartbeat_ms` of silence, `dead` after `timeout_ms` (default 1000).
   Suspect workers get no new jobs until they recover.
+- Limits: `timeout_ms ≥ max(4 × heartbeat_ms, 500)` (and ≤ 60000), enforced by both the API
+  and `RunConfig`, so a busy machine (a worker's heartbeat thread waiting for the CPU, or the
+  scheduler catching up) is not mistaken for a dead worker.
+- The scheduler drains at most 500 messages per tick. If a tick hits that limit, it skips the
+  silence checks (suspect / timeout) in that tick, because the unread backlog may hold the very
+  heartbeats it would miss. Exits (`killed`) are still detected.
 - A crashed process is also noticed directly when it exits (cause `killed`, detected in a few
   ms). A frozen process is still running, so only the heartbeat timeout can catch it (cause
   `timeout`). This is why kill detection is near 0 ms and freeze detection is about `timeout_ms`.
 - When a worker is declared dead:
   1. **Fencing**: the scheduler terminates the process if it is still alive (a frozen worker
-     must not come back and finish jobs nobody is waiting for).
+     must not come back and finish jobs nobody is waiting for), and from then on ignores every
+     message still arriving from that worker (counted as `late_ignored`), including a `done` it
+     sent just before it was terminated. Its `completed` and `busy_ms` are frozen at death.
   2. All its outstanding jobs (queued + running) go back to the global queue with
      `attempt + 1` and are re-dispatched by the policy (`job.requeued`).
-  3. Optional `auto_restart`: spawn a replacement worker with the next free id.
+  3. Optional `auto_restart`: spawn a replacement worker with the next free id. Its record is
+     reserved under the engine lock; the process is started outside the lock (as for
+     `add_worker` and start-up), so `snapshot()` never waits for the OS.
 - **Exactly-once results**: the scheduler accepts the first `done` per job id and ignores
   later ones (`duplicates` counter). A job is never lost: `lost = total − completed` must be
   0 at the end of every finished run.
@@ -136,9 +161,9 @@ Per run:
 | `wait_ms {mean, p95}` | start − submit (time in queues) |
 | `utilization {W1: 0.93, ...}` | busy time / time alive |
 | `imbalance` | max busy ÷ mean busy over workers alive the whole run (1.0 = perfect) |
-| `completed`, `lost`, `duplicates`, `reassigned`, `steals`, `stolen_jobs`, `failures` | counters |
-| `detection_ms {mean, max}` | fault time → declared dead |
-| `recovery_ms {mean, max}` | declared dead → last of its jobs completed elsewhere |
+| `completed`, `lost`, `duplicates`, `late_ignored`, `reassigned`, `steals`, `stolen_jobs`, `failures` | counters (`late_ignored` = messages from workers already declared dead) |
+| `detection_ms {mean, max}` | fault time → declared dead; `null` without failures |
+| `recovery_ms {mean, max}` | declared dead → last of its jobs completed elsewhere; a failure with no outstanding jobs has nothing to recover and is left out (`null` if no failure had any) |
 | `checksum` | hash of all job results; equals the serial run's checksum (correctness) |
 
 Experiment math (Wasay's part, `bench/`):
@@ -146,6 +171,11 @@ Experiment math (Wasay's part, `bench/`):
 Karp–Flatt serial fraction `e = (1/S − 1/p) / (1 − 1/p)`,
 Amdahl curve `S(p) = 1 / (f + (1 − f) / p)` with `f` fitted from the measurements.
 `T_serial` comes from `run_serial(workload)`: the same jobs, one process, no messaging.
+Experiments (API and bench CLI alike) call `run_serial_isolated(workload, units_per_ms, cancel)`,
+which runs it in a spawned child process with the same calibration as the engine runs: it does
+not compete with the API process for the interpreter, and cancelling terminates it at once.
+The scalability experiment always uses `arrival = "burst"` (forced by the API schema and by the
+plan): with a stream, T(p) would measure the arrival rate, not the workers.
 
 ### 2.7 Python interface
 
@@ -161,10 +191,16 @@ run.stop()                                   # cancel; outstanding jobs are drop
 run.wait(timeout=None) -> RunResult          # RunResult(metrics, jobs, workers, status)
 run_blocking(config) -> RunResult            # start + wait, used by tests and bench
 run_serial(workload) -> SerialResult         # makespan_ms, checksum
+run_serial_isolated(workload, units_per_ms, cancel=None) -> SerialResult  # child process; raises SerialCancelled
 ```
 
+`wait()` always returns: every clean-up step is guarded on its own, and if the full result
+cannot be built the run ends with a minimal `RunResult` with status `failed`.
+`calibrate()` is guarded by a lock, so concurrent first callers share one measurement; the API
+passes its calibration to every `EngineRun` and serial baseline.
+
 `RunConfig`: `policy`, `workers: list[WorkerSpec(speed=1.0)]` (1–16),
-`workload: WorkloadSpec`, `heartbeat_ms`, `timeout_ms`, `auto_restart`,
+`workload: WorkloadSpec`, `heartbeat_ms` (20–5000), `timeout_ms` (max(4 × heartbeat_ms, 500)–60000), `auto_restart`,
 `faults: list[FaultSpec(at_ms, action: "kill" | "hang", worker, seconds=None)]`.
 
 Event dicts: `{"type", "t" (ms since run start), ...}`. Types:
@@ -233,13 +269,19 @@ Nothing is ever deleted through the API.
 
 Experiment params and results:
 
-- `scalability {workload, worker_counts: [1,2,4,...], repeats: 3}` →
+All experiment and run bodies take `heartbeat_ms` (50–2000, default 250) and `timeout_ms`
+(≥ max(4 × heartbeat_ms, 500), ≤ 60000, default 1000).
+
+- `scalability {workload, worker_counts: [1,2,4,...], repeats: 3}` (`workload.arrival` is always
+  stored and run as `burst`) →
   `results.points = [{p, t_ms, t_ms_std, speedup, efficiency, karp_flatt}]`,
   `results.serial_ms`, `results.amdahl = {f, curve: [{p, speedup}]}`, `results.cores`.
 - `policies {workload, profiles: ["equal", "mixed"], policies: [...], repeats: 3}` →
   `results.rows = [{policy, profile, makespan_ms, p95_ms, imbalance, steals}]`.
 - `faults {workload, policy, kill_count: 1..3, at_fraction: 0.3, repeats: 3}` →
-  `results.rows = [{scenario: "no_fault" | "kill_1" ..., makespan_ms, overhead_pct, detection_ms, recovery_ms, lost, duplicates}]`.
+  `results.rows = [{scenario: "no_fault" | "kill_1" ..., makespan_ms, makespan_ms_std, overhead_pct, detection_ms, recovery_ms, reassigned, lost, duplicates}]`.
+  `detection_ms` / `recovery_ms` are means over the repeats that measured one, `null` when none
+  did (always `null` for `no_fault`); `reassigned` is the mean number of jobs moved off dead workers.
 
 Every experiment run is also stored in `runs` with `source = "experiment"`.
 
@@ -247,7 +289,9 @@ Every experiment run is also stored in `runs` with `source = "experiment"`.
 
 Server → client only. Messages: `{"type": ..., "data": ...}`.
 
-- `snapshot`: sent on connect and every 100 ms while a run is active (10 Hz).
+- `snapshot`: sent on connect and every 100 ms while a run is active (10 Hz). The API takes it in
+  a worker thread (never on the event loop), one at a time: a slow snapshot delays the next
+  tick instead of piling up.
 - `event`: notable engine events (not `job.*`), for the activity feed.
 - `run.finished`: `{run_id, status, metrics}`.
 - `experiment.progress`: `{experiment_id, done, total, label}`; `experiment.finished`.
@@ -272,6 +316,9 @@ Snapshot shape:
 ```
 
 `queue` and `global_queue` hold at most 24 items; the `_len` fields hold the real count.
+`global_queue` is the scheduler's queue of submitted jobs not yet placed on a worker: with
+`least_loaded` it is where jobs wait for a free prefetch slot, so it is usually long at the
+start of a burst and drains as workers finish.
 
 ## 5. Dashboard (`web`)
 
