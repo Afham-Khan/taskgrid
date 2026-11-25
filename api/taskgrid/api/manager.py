@@ -23,6 +23,7 @@ log = logging.getLogger("taskgrid.api")
 
 SNAPSHOT_INTERVAL_S = 0.1
 STOP_WAIT_S = 10.0
+ENGINE_POLL_S = 1.0
 
 WORKER_COLUMNS = [c.name for c in tables.run_workers.c if c.name != "run_id"]
 JOB_COLUMNS = [c.name for c in tables.run_jobs.c if c.name != "run_id"]
@@ -96,6 +97,14 @@ class EngineManager:
     def active_run(self) -> ActiveRun | None:
         return self._run
 
+    def engine_units_per_ms(self) -> dict[str, float]:
+        """The calibration every run and serial baseline uses (measured once, shared by all callers)."""
+        if self.units_per_ms is None:
+            from taskgrid.engine.jobs import calibrate
+
+            self.units_per_ms = calibrate()  # waits for the start-up calibration if it is in flight
+        return self.units_per_ms
+
     def snapshot(self) -> dict | None:
         active = self._run
         if active is None:
@@ -122,11 +131,15 @@ class EngineManager:
             self._broadcaster = self.loop.create_task(self._broadcast_snapshots())
 
     async def _broadcast_snapshots(self) -> None:
-        """10 Hz snapshots, only while something is active."""
+        """10 Hz snapshots, only while something is active.
+
+        snapshot() takes the engine lock, so it runs in a worker thread, never on the event
+        loop. Snapshots are taken one at a time: if one is slow, the next tick simply waits
+        for it (ticks are skipped, they never pile up)."""
         while self.busy:
             if len(self.hub):
                 try:
-                    snap = self.snapshot()
+                    snap = await asyncio.to_thread(self.snapshot)
                 except Exception:
                     log.exception("Snapshot failed")
                     snap = None
@@ -162,7 +175,8 @@ class EngineManager:
                 source=source, experiment_id=experiment_id,
             )
         active = ActiveRun(run_id=row["id"], name=name, source=source, engine_run=None, experiment_id=experiment_id)
-        active.engine_run = EngineRun(run_config, on_event=lambda event: self._on_event(active, event))
+        active.engine_run = EngineRun(run_config, on_event=lambda event: self._on_event(active, event),
+                                      units_per_ms=self.engine_units_per_ms())
         try:
             active.engine_run.start()
         except Exception:
@@ -184,23 +198,40 @@ class EngineManager:
         """Wait for the engine, store everything in bulk, then free the slot and tell the clients."""
         status, metrics = "failed", None
         try:
-            result = active.engine_run.wait()
+            result = self._wait_engine(active.engine_run)
             active.result = result
             status, metrics = result.status, plain(result.metrics)
             self._store(active, result)
         except Exception:
             log.exception("Run %s failed to finish cleanly", active.run_id)
-            repo.finish_run(self.db, active.run_id, status=status, metrics=metrics, workers=[], jobs=[], events=[])
+            try:
+                repo.finish_run(self.db, active.run_id, status=status, metrics=metrics, workers=[], jobs=[], events=[])
+            except Exception:
+                log.exception("Could not record the end of run %s (database down?)", active.run_id)
         finally:
             with self._lock:
                 if self._run is active:
                     self._run = None
             active.done.set()
-        self.post({"type": "run.finished", "data": {
-            "run_id": str(active.run_id), "name": active.name, "status": status, "metrics": metrics,
-            "source": active.source,
-        }})
+            self.post({"type": "run.finished", "data": {
+                "run_id": str(active.run_id), "name": active.name, "status": status, "metrics": metrics,
+                "source": active.source,
+            }})
         return active.result
+
+    @staticmethod
+    def _wait_engine(engine_run: Any) -> Any:
+        """Wait for the result; if the scheduler thread is gone without one, give up instead of
+        holding the 'busy' slot forever."""
+        while True:
+            try:
+                return engine_run.wait(ENGINE_POLL_S)
+            except TimeoutError:
+                if not engine_run.thread_alive:
+                    try:
+                        return engine_run.wait(ENGINE_POLL_S)
+                    except TimeoutError:
+                        raise RuntimeError("The engine thread ended without a result.") from None
 
     def _store(self, active: ActiveRun, result: Any) -> None:
         events = getattr(result, "events", None)

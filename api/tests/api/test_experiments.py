@@ -1,3 +1,4 @@
+import time
 import uuid
 
 import pytest
@@ -59,6 +60,8 @@ def test_cancel_finished_experiment_is_409(client):
     ({"kind": "faults", "params": {"workload": SMALL_WORKLOAD, "workers": 2, "kill_count": 2}}, "params.kill_count"),
     ({"kind": "faults", "params": {"workload": SMALL_WORKLOAD, "at_fraction": 1.5}}, "params.at_fraction"),
     ({"kind": "faults", "params": {"workload": {**SMALL_WORKLOAD, "count": 0}}}, "params.workload.count"),
+    ({"kind": "faults", "params": {"workload": SMALL_WORKLOAD, "heartbeat_ms": 100, "timeout_ms": 300}},
+     "params.timeout_ms"),
 ])
 def test_start_experiment_validation(client, body, field):
     res = client.post("/api/experiments", json=body)
@@ -107,12 +110,37 @@ def test_policies_experiment(client, app):
 def test_faults_experiment(client, app):
     workload = {**SMALL_WORKLOAD, "count": 60, "mean_units": 20}
     data = _run_experiment(client, app, "faults", {"workload": workload, "workers": 3, "kill_count": 1,
-                                                   "heartbeat_ms": 100, "timeout_ms": 300})
+                                                   "heartbeat_ms": 100, "timeout_ms": 500})
     rows = {r["scenario"]: r for r in data["results"]["rows"]}
     assert set(rows) == {"no_fault", "kill_1"}
     assert rows["no_fault"]["overhead_pct"] == 0
     assert rows["kill_1"]["lost"] == 0
     assert {"makespan_ms", "detection_ms", "recovery_ms", "duplicates"} <= set(rows["kill_1"])
+
+
+@requires_engine
+def test_cancel_scalability_during_serial_baseline(client, app):
+    """The serial baseline runs in a child process: cancel ends it at once and frees the engine."""
+    import psutil
+
+    params = {"workload": {**LONG_WORKLOAD, "arrival": "stream"}, "worker_counts": [1], "repeats": 1}
+    with client.websocket_connect("/api/ws") as ws:
+        ws.receive_json()
+        experiment = client.post("/api/experiments", json={"kind": "scalability", "params": params}).json()["data"]
+        assert experiment["params"]["workload"]["arrival"] == "burst"  # speedup needs a burst
+        message = ws.receive_json()
+        while message["type"] != "experiment.progress":
+            message = ws.receive_json()
+        assert message["data"]["label"] == "serial r1"
+        wait_for(lambda: any(p.name().startswith("python") for p in psutil.Process().children()), timeout=10)
+        began = time.monotonic()
+        assert client.post(f"/api/experiments/{experiment['id']}/cancel").status_code == 200
+        assert time.monotonic() - began < 5
+    wait_idle(app, timeout=5)
+    assert client.get(f"/api/experiments/{experiment['id']}").json()["data"]["status"] == "cancelled"
+    wait_for(lambda: not psutil.Process().children(), timeout=5)
+    assert client.post("/api/runs", json={"workers": [{"speed": 1}], "workload": SMALL_WORKLOAD}).status_code == 201
+    wait_idle(app)
 
 
 @requires_engine

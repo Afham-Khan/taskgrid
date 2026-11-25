@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from taskgrid.api.presets import MAX_WORKERS, PROFILES
+from taskgrid.engine.config import MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, min_timeout_ms
 
 Policy = Literal["round_robin", "least_loaded", "work_stealing"]
 JobKind = Literal["hash", "primes", "montecarlo", "matmul", "mixed"]
@@ -40,14 +41,15 @@ class EngineSettingsIn(Strict):
     """Fields shared by a live run and an experiment run."""
 
     heartbeat_ms: int = Field(250, ge=50, le=2000)
-    timeout_ms: int = Field(1000, ge=101, le=60_000)
+    timeout_ms: int = Field(1000, ge=MIN_TIMEOUT_MS, le=MAX_TIMEOUT_MS)
 
     @field_validator("timeout_ms")
     @classmethod
-    def _timeout_after_suspect(cls, value: int, info: ValidationInfo) -> int:
+    def _timeout_allows_missed_heartbeats(cls, value: int, info: ValidationInfo) -> int:
         heartbeat = info.data.get("heartbeat_ms")
-        if heartbeat is not None and value <= 2 * heartbeat:
-            raise ValueError("Must be greater than 2 x heartbeat_ms.")
+        if heartbeat is not None and value < min_timeout_ms(heartbeat):
+            raise ValueError(f"Must be at least max(4 x heartbeat_ms, {MIN_TIMEOUT_MS}) = {min_timeout_ms(heartbeat)} ms, "
+                             "so a busy machine is not mistaken for a dead worker.")
         return value
 
 
@@ -103,6 +105,12 @@ class ScalabilityParams(EngineSettingsIn):
     worker_counts: list[int] = Field([1, 2, 4], min_length=1, max_length=MAX_WORKERS)
     policy: Policy = "least_loaded"
     repeats: int = Field(3, ge=1, le=10)
+
+    @field_validator("workload")
+    @classmethod
+    def _always_burst(cls, workload: WorkloadSpecIn) -> WorkloadSpecIn:
+        """Speedup needs every job available at t = 0; a stream would measure the arrival rate."""
+        return workload.model_copy(update={"arrival": "burst"})
 
     @field_validator("worker_counts")
     @classmethod

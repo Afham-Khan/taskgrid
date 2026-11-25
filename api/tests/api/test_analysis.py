@@ -65,3 +65,30 @@ def test_fault_rows_overhead_against_baseline():
     assert rows[1]["overhead_pct"] == pytest.approx(20)
     assert rows[1]["detection_ms"] == 900 and rows[1]["recovery_ms"] == 300
     assert rows[1]["lost"] == 0 and rows[1]["duplicates"] == 1
+
+
+def test_fault_rows_average_only_measured_times():
+    rows = analysis.fault_rows({
+        "no_fault": [{"makespan_ms": 1000, "detection_ms": None, "recovery_ms": None}],
+        "kill_1": [
+            {"makespan_ms": 1200, "detection_ms": {"mean": 10}, "recovery_ms": {"mean": 300}, "reassigned": 4},
+            {"makespan_ms": 1200, "detection_ms": {"mean": 20}, "recovery_ms": None, "reassigned": 0},
+        ],
+    })
+    assert rows[0]["detection_ms"] is None and rows[0]["recovery_ms"] is None
+    assert rows[1]["detection_ms"] == 15  # both repeats measured a detection
+    assert rows[1]["recovery_ms"] == 300  # the repeat with nothing to recover does not count as 0
+    assert rows[1]["reassigned"] == 2
+
+
+def test_report_handles_missing_times_and_flags_noisy_repeats():
+    from taskgrid.bench import report
+
+    results = {"faults": {"workers": 4, "at_ms": 100, "rows": analysis.fault_rows({
+        "no_fault": [{"makespan_ms": 1000}, {"makespan_ms": 1000}],
+        "kill_1": [{"makespan_ms": 1000, "recovery_ms": None}, {"makespan_ms": 1600, "recovery_ms": None}],
+    })}}
+    assert report.noisy_measurements(results) == ["Kill 1 worker"]
+    text = "\n".join(report.faults_summary(results["faults"], "work_stealing"))
+    assert "| - |" in text
+    assert report.console_table("faults", results["faults"])

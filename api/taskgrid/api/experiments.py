@@ -81,13 +81,17 @@ class ExperimentRunner:
         return dict(result.metrics or {})
 
     def _serial_run(self, workload: dict, label: str) -> float:
-        from taskgrid.engine import run_serial
+        """T_serial in a child process (not in the API process), cancelled at once with the experiment."""
+        from taskgrid.engine import SerialCancelled, run_serial_isolated
 
         self._check_cancel()
         self._progress(label)
-        makespan_ms = float(run_serial(workload).makespan_ms)
+        try:
+            result = run_serial_isolated(workload, self.manager.engine_units_per_ms(), cancel=self.job.cancel)
+        except SerialCancelled:
+            raise Cancelled() from None
         self.done += 1
-        return makespan_ms
+        return float(result.makespan_ms)
 
     # Kinds (the plans themselves live in bench/experiments.py, shared with the bench CLI)
 

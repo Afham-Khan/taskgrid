@@ -153,6 +153,8 @@ def test_controls_on_unknown_run_are_404(client, path, body):
     ({"heartbeat_ms": 49}, "heartbeat_ms"),
     ({"heartbeat_ms": 2001, "timeout_ms": 5000}, "heartbeat_ms"),
     ({"heartbeat_ms": 250, "timeout_ms": 500}, "timeout_ms"),
+    ({"heartbeat_ms": 250, "timeout_ms": 999}, "timeout_ms"),
+    ({"heartbeat_ms": 50, "timeout_ms": 499}, "timeout_ms"),
     ({"faults": [{"at_ms": 10, "action": "explode", "worker": "W1"}]}, "faults.0.action"),
     ({"faults": [{"at_ms": 10, "action": "kill", "worker": "X1"}]}, "faults.0.worker"),
     ({"faults": [{"at_ms": 10, "action": "kill", "worker": "W9"}]}, "faults"),
@@ -212,6 +214,46 @@ def test_custom_name_and_websocket_stream(client, app):
     assert seen["run.finished"]["data"]["status"] == "completed"
     assert "event" in seen
     wait_idle(app)
+
+
+def _finished_message(ws) -> dict:
+    message = ws.receive_json()
+    while message["type"] != "run.finished":
+        message = ws.receive_json()
+    return message["data"]
+
+
+@requires_engine
+def test_database_down_at_run_end_still_frees_the_engine(client, app, monkeypatch):
+    from taskgrid.api import manager as manager_module
+
+    def db_down(*args, **kwargs):
+        raise ConnectionError("database is down")
+
+    monkeypatch.setattr(manager_module.repo, "finish_run", db_down)
+    with client.websocket_connect("/api/ws") as ws:
+        ws.receive_json()
+        run = client.post("/api/runs", json=run_config(workers=2)).json()["data"]
+        finished = _finished_message(ws)
+    assert finished["run_id"] == run["id"] and finished["status"] == "completed"
+    wait_idle(app, timeout=5)
+
+
+@requires_engine
+def test_engine_clean_up_failure_is_stored_as_failed(client, app, monkeypatch):
+    from taskgrid.engine import EngineRun
+
+    def broken(self):
+        raise RuntimeError("metrics exploded")
+
+    monkeypatch.setattr(EngineRun, "_build_result", broken)
+    with client.websocket_connect("/api/ws") as ws:
+        ws.receive_json()
+        run = client.post("/api/runs", json=run_config(workers=2)).json()["data"]
+        finished = _finished_message(ws)
+    assert finished["status"] == "failed"
+    wait_idle(app, timeout=5)
+    assert client.get(f"/api/runs/{run['id']}").json()["data"]["status"] == "failed"
 
 
 @requires_engine
