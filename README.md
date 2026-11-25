@@ -165,8 +165,8 @@ Notes:
   `taskgrid_test` (used only by the tests).
 - `api/.env` holds the only copy of the database password. It is not committed. Do not
   delete it while `.pgdata/` exists, or the database cannot be opened.
-- The dashboard lives in `web/`, which arrives with the dashboard branch. Until it is
-  merged, run `npm run db` and `npm run api` in two terminals and use the API directly.
+- The dashboard lives in `web/`. `npm run dev:mock` inside `web/` runs it with simulated
+  data and no backend, which is handy for UI work.
 
 ## Tests and benchmarks
 
@@ -265,7 +265,53 @@ screens, as specified in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):
 
 ## Results
 
-Charts and numbers will be added here from the final benchmark run on an idle machine.
+Measured on 2026-11-25 on one Windows 11 PC (6 physical cores, 12 logical CPUs, Python 3.12),
+idle machine, 3 repeats per point (5 for the policy comparison), 200 jobs of about 30 ms
+CPU each. Raw numbers are in [docs/results](docs/results).
+
+### Scalability (least loaded, burst of fixed-size jobs)
+
+| Workers | Time | Speedup | Efficiency | Karp–Flatt e |
+|---:|---:|---:|---:|---:|
+| 1 | 9.08 s | 1.00× | 100 % | – |
+| 2 | 4.96 s | 1.84× | 92 % | 8.8 % |
+| 4 | 2.98 s | 3.06× | 76 % | 10.2 % |
+| 6 | 2.32 s | 3.93× | 66 % | 10.5 % |
+| 8 | 2.06 s | 4.43× | 55 % | 11.5 % |
+| 12 | 1.58 s | 5.79× | 48 % | 9.8 % |
+
+Serial baseline 9.11 s. The fitted Amdahl serial fraction is f ≈ 0.10, which caps speedup
+near 9.6×. Gains shrink after 6 workers because the machine has 6 physical cores; workers
+7–12 share cores through hyper-threading.
+
+<p><img src="docs/results/1_speedup.png" alt="Speedup vs workers" width="49%"> <img src="docs/results/2_efficiency.png" alt="Efficiency vs workers" width="49%"></p>
+
+### Scheduling policies (4 workers, skewed job sizes)
+
+| Workers | Round robin | Least loaded | Work stealing |
+|---|---:|---:|---:|
+| Equal speeds | 2.92 s (imbalance 1.15) | **2.20 s** (1.03) | 2.78 s (1.05) |
+| Mixed speeds (1, 1, 0.5, 0.25) | 11.62 s (2.07) | 3.63 s (1.05) | **3.35 s** (1.03) |
+
+With mixed speeds, round robin gives the quarter-speed worker as many jobs as the others,
+so everyone waits for it (imbalance 2.07). Least loaded and work stealing react to the
+real queues and finish about 3.5× faster.
+
+<p><img src="docs/results/4_policies.png" alt="Policy comparison" width="49%"> <img src="docs/results/5_imbalance.png" alt="Load imbalance" width="49%"></p>
+
+### Fault tolerance (4 workers, work stealing, faults at 30 % of the run)
+
+| Scenario | Time | Overhead | Detection | Jobs moved | Lost | Duplicates |
+|---|---:|---:|---:|---:|---:|---:|
+| No fault | 2.18 s | – | – | – | 0 | 0 |
+| Kill 1 worker | 2.73 s | +25 % | 9 ms | 37 | 0 | 0 |
+| Kill 2 workers | 3.66 s | +68 % | 9 ms | 74 | 0 | 0 |
+| Freeze 1 worker | 2.82 s | +29 % | 1,071 ms | 37 | 0 | 0 |
+
+A killed process is noticed as soon as it exits; a frozen one is still running, so only the
+1 s heartbeat timeout can catch it. No job was lost or counted twice in any run.
+
+<p><img src="docs/results/6_faults.png" alt="Fault tolerance" width="70%"></p>
 
 ## Further reading
 
