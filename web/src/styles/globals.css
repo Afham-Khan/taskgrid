@@ -1,0 +1,208 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * TaskGrid design tokens. Values are RGB channels so Tailwind can apply opacity.
+ * Brand: ink #14161B + amber #F2A33A. Amber means "work happening" only.
+ */
+:root {
+  color-scheme: light;
+
+  --bg: 246 245 241;
+  --surface: 255 255 253;
+  --panel: 240 238 233;
+  --elevated: 255 255 255;
+  --border: 228 225 217;
+  --border-strong: 208 204 194;
+  --shadow: 32 28 20;
+
+  --fg: 20 22 27;
+  --fg-2: 58 60 66;
+  --muted: 105 103 97;
+  --subtle: 148 145 137;
+
+  --primary: 20 22 27;
+  --primary-hover: 44 47 55;
+  --primary-fg: 255 255 253;
+
+  --brand: 242 163 58;
+  --brand-fg: 20 22 27;
+  --brand-text: 160 96 14;
+  --brand-soft: 252 238 214;
+
+  --focus: 47 111 235;
+
+  --state-idle: 160 156 147;
+  --state-busy: 242 163 58;
+  --state-suspect: 234 106 31;
+  --state-dead: 214 54 54;
+  --state-frozen: 124 92 230;
+  --state-stolen: 47 111 235;
+  --state-completed: 30 150 94;
+
+  --state-idle-text: 105 103 97;
+  --state-busy-text: 160 96 14;
+  --state-suspect-text: 184 76 12;
+  --state-dead-text: 186 38 38;
+  --state-frozen-text: 98 67 201;
+  --state-stolen-text: 30 88 204;
+  --state-completed-text: 20 120 74;
+
+  --policy-rr: 13 145 158;
+  --policy-ll: 88 96 224;
+  --policy-ws: 205 72 112;
+
+  --kind-hash: 112 126 168;
+  --kind-primes: 84 146 160;
+  --kind-montecarlo: 158 120 172;
+  --kind-matmul: 172 146 104;
+
+  --on-solid: 255 255 255;
+  --scrim: 20 22 27;
+}
+
+:root[data-theme="night"] {
+  color-scheme: dark;
+
+  --bg: 13 14 17;
+  --surface: 21 23 28;
+  --panel: 27 29 35;
+  --elevated: 31 33 40;
+  --border: 41 44 52;
+  --border-strong: 58 62 72;
+  --shadow: 0 0 0;
+
+  --fg: 237 235 230;
+  --fg-2: 200 197 190;
+  --muted: 152 149 142;
+  --subtle: 112 110 106;
+
+  --primary: 237 235 230;
+  --primary-hover: 214 211 204;
+  --primary-fg: 20 22 27;
+
+  --brand: 242 163 58;
+  --brand-fg: 20 22 27;
+  --brand-text: 246 182 98;
+  --brand-soft: 58 42 20;
+
+  --focus: 108 156 255;
+
+  --state-idle: 118 116 111;
+  --state-busy: 242 163 58;
+  --state-suspect: 245 128 56;
+  --state-dead: 239 83 80;
+  --state-frozen: 150 124 245;
+  --state-stolen: 92 148 255;
+  --state-completed: 52 190 124;
+
+  --state-idle-text: 160 157 150;
+  --state-busy-text: 246 182 98;
+  --state-suspect-text: 250 150 92;
+  --state-dead-text: 248 120 116;
+  --state-frozen-text: 176 156 250;
+  --state-stolen-text: 128 172 255;
+  --state-completed-text: 92 210 150;
+
+  --policy-rr: 45 190 202;
+  --policy-ll: 132 140 255;
+  --policy-ws: 238 110 148;
+
+  --kind-hash: 128 142 186;
+  --kind-primes: 98 162 176;
+  --kind-montecarlo: 172 136 188;
+  --kind-matmul: 186 160 116;
+
+  --on-solid: 255 255 255;
+  --scrim: 0 0 0;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-bg text-fg font-sans antialiased;
+    font-feature-settings: "tnum" 1, "cv11" 1;
+    font-variant-numeric: tabular-nums;
+    overflow-x: hidden;
+  }
+  ::selection {
+    background: rgb(var(--brand) / 0.35);
+  }
+  :focus-visible {
+    outline: 2px solid rgb(var(--focus));
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  button,
+  [role="button"] {
+    -webkit-tap-highlight-color: transparent;
+  }
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type="number"] {
+    -moz-appearance: textfield;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-lg border border-border bg-surface shadow-card;
+  }
+  .label {
+    @apply text-2xs font-medium uppercase tracking-[0.06em] text-muted;
+  }
+  .num {
+    @apply whitespace-nowrap font-sans tabular-nums;
+  }
+  .scroll-x {
+    @apply overflow-x-auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+  }
+  .stagger > * {
+    animation: enter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .stagger > *:nth-child(2) { animation-delay: 40ms; }
+  .stagger > *:nth-child(3) { animation-delay: 80ms; }
+  .stagger > *:nth-child(4) { animation-delay: 120ms; }
+  .stagger > *:nth-child(5) { animation-delay: 160ms; }
+  .stagger > *:nth-child(6) { animation-delay: 200ms; }
+  .stagger > *:nth-child(7) { animation-delay: 240ms; }
+  .stagger > *:nth-child(n + 8) { animation-delay: 280ms; }
+}
+
+/* Recharts: keep chart chrome on tokens */
+.recharts-cartesian-grid line {
+  stroke: rgb(var(--border));
+}
+.recharts-text {
+  fill: rgb(var(--muted));
+  font-size: 11px;
+}
+.recharts-cartesian-axis-line,
+.recharts-cartesian-axis-tick-line {
+  stroke: rgb(var(--border-strong));
+}
+.recharts-wrapper:focus,
+.recharts-surface:focus {
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}
