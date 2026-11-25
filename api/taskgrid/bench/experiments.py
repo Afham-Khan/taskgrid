@@ -43,7 +43,9 @@ def planned_runs(kind: str, params: dict) -> int:
 
 
 def scalability(params: dict, run: RunFn, serial: SerialFn, cores: int) -> dict:
-    """T_serial once per repeat, then T(p) for every worker count p, all on equal-speed workers."""
+    """T_serial once per repeat, then T(p) for every worker count p, all on equal-speed workers.
+    Always a burst: with stream arrivals T(p) would measure the arrival rate, not the workers."""
+    params = {**params, "workload": {**params["workload"], "arrival": "burst"}}
     repeats = params["repeats"]
     serial_ms = [serial(params["workload"], f"serial r{r}") for r in range(1, repeats + 1)]
     times: dict[int, list[float]] = {}

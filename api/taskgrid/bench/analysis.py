@@ -95,6 +95,18 @@ def _metric(metrics: dict, key: str, sub: str | None = None) -> float:
     return float(value or 0)
 
 
+def _mean_present(metrics_list: list[dict], key: str, sub: str | None = None) -> float | None:
+    """Mean over the repeats that have the value; None when none has it (e.g. no failure)."""
+    values = []
+    for metrics in metrics_list:
+        value = metrics.get(key)
+        if sub is not None:
+            value = (value or {}).get(sub)
+        if value is not None:
+            values.append(float(value))
+    return mean(values) if values else None
+
+
 def policy_row(policy: str, profile: str, metrics_list: list[dict]) -> dict:
     """One row of the policies experiment: means over repeats."""
     makespans = [_metric(m, "makespan_ms") for m in metrics_list]
@@ -129,8 +141,9 @@ def fault_rows(scenarios: dict[str, list[dict]]) -> list[dict]:
                 "makespan_ms": makespan,
                 "makespan_ms_std": std(makespans),
                 "overhead_pct": overhead_pct(makespan, baseline),
-                "detection_ms": mean(_metric(m, "detection_ms", "mean") for m in metrics_list),
-                "recovery_ms": mean(_metric(m, "recovery_ms", "mean") for m in metrics_list),
+                "detection_ms": _mean_present(metrics_list, "detection_ms", "mean"),
+                "recovery_ms": _mean_present(metrics_list, "recovery_ms", "mean"),
+                "reassigned": mean(_metric(m, "reassigned") for m in metrics_list),
                 "lost": sum(int(_metric(m, "lost")) for m in metrics_list),
                 "duplicates": sum(int(_metric(m, "duplicates")) for m in metrics_list),
             }

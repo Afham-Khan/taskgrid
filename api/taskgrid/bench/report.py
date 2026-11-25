@@ -19,8 +19,31 @@ def format_table(title: str, headers: list[str], rows: list[list[str]]) -> str:
     return "\n".join([title, rule, line(headers), rule, *(line(r) for r in rows), rule])
 
 
-def _ms(value: float) -> str:
-    return f"{value:,.0f}"
+NOISY_STD_FRACTION = 0.10
+
+
+def _ms(value: float | None) -> str:
+    return "-" if value is None else f"{value:,.0f}"
+
+
+def noisy_measurements(results: dict) -> list[str]:
+    """Measurements whose std over repeats is above 10 % of their mean (a busy machine)."""
+    def noisy(mean_ms: float, std_ms: float) -> bool:
+        return mean_ms > 0 and std_ms > NOISY_STD_FRACTION * mean_ms
+
+    found = []
+    if "scalability" in results:
+        scal = results["scalability"]
+        if noisy(scal["serial_ms"], scal["serial_ms_std"]):
+            found.append("serial baseline")
+        found += [f"scalability p={pt['p']}" for pt in scal["points"] if noisy(pt["t_ms"], pt["t_ms_std"])]
+    if "policies" in results:
+        found += [f"{policy_label(r['policy'])} / {profile_label(r['profile']).lower()}"
+                  for r in results["policies"]["rows"] if noisy(r["makespan_ms"], r["makespan_ms_std"])]
+    if "faults" in results:
+        found += [scenario_label(r["scenario"]) for r in results["faults"]["rows"]
+                  if noisy(r["makespan_ms"], r["makespan_ms_std"])]
+    return found
 
 
 def scalability_table(results: dict) -> tuple[list[str], list[list[str]]]:
@@ -46,15 +69,16 @@ def policies_table(results: dict) -> tuple[list[str], list[list[str]]]:
 
 
 def faults_table(results: dict) -> tuple[list[str], list[list[str]]]:
-    headers = ["Scenario", "Makespan ms", "std ms", "Overhead", "Detection ms", "Recovery ms", "Lost", "Duplicates"]
+    headers = ["Scenario", "Makespan ms", "std ms", "Overhead", "Detection ms", "Jobs moved", "Recovery ms", "Lost",
+               "Duplicates"]
     rows = []
     for r in results["rows"]:
         baseline = r["scenario"] == "no_fault"
         rows.append([
             scenario_label(r["scenario"]), _ms(r["makespan_ms"]), _ms(r["makespan_ms_std"]),
             "-" if baseline else f"{r['overhead_pct']:+.1f} %",
-            "-" if baseline else _ms(r["detection_ms"]), "-" if baseline else _ms(r["recovery_ms"]),
-            str(r["lost"]), str(r["duplicates"]),
+            "-" if baseline else _ms(r["detection_ms"]), "-" if baseline else f"{r['reassigned']:.0f}",
+            "-" if baseline else _ms(r["recovery_ms"]), str(r["lost"]), str(r["duplicates"]),
         ])
     return headers, rows
 
@@ -158,10 +182,11 @@ def faults_summary(results: dict, policy: str) -> list[str]:
     lines = [
         "## Fault tolerance", "",
         f"{results['workers']} workers, {policy_label(policy)}, faults injected at {results['at_ms']} ms.", "",
-        "| Scenario | Makespan ms | Overhead | Detection ms | Recovery ms | Lost | Duplicates |",
-        "|---|---:|---:|---:|---:|---:|---:|",
+        "| Scenario | Makespan ms | Overhead | Detection ms | Jobs moved | Recovery ms | Lost | Duplicates |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
         *(f"| {scenario_label(r['scenario'])} | {_ms(r['makespan_ms'])} | {r['overhead_pct']:+.1f} % | "
-          f"{_ms(r['detection_ms'])} | {_ms(r['recovery_ms'])} | {r['lost']} | {r['duplicates']} |" for r in rows),
+          f"{_ms(r['detection_ms'])} | {r['reassigned']:.0f} | {_ms(r['recovery_ms'])} | {r['lost']} | "
+          f"{r['duplicates']} |" for r in rows),
         "",
     ]
     faulty = [r for r in rows if r["scenario"] != "no_fault"]
@@ -170,9 +195,11 @@ def faults_summary(results: dict, policy: str) -> list[str]:
     lost = sum(r["lost"] for r in faulty)
     sentences = []
     if kills:
+        detections = [r["detection_ms"] for r in kills if r["detection_ms"] is not None]
         sentences.append("Killing workers cost " + ", ".join(
             f"{r['overhead_pct']:+.0f} % ({scenario_label(r['scenario']).lower()})" for r in kills)
-            + f" makespan; a killed process is noticed when it exits, in about {_ms(max(r['detection_ms'] for r in kills))} ms.")
+            + " makespan" + (f"; a killed process is noticed when it exits, in about {_ms(max(detections))} ms."
+                             if detections else "."))
     if freeze is not None:
         sentences.append(f"A frozen worker is still running, so only the heartbeat timeout catches it: detection took "
                          f"{_ms(freeze['detection_ms'])} ms and the run took {freeze['overhead_pct']:+.0f} % longer.")
@@ -189,6 +216,11 @@ def write_summary(path: Path, results: dict, meta: dict) -> Path:
         f"jobs: {meta['jobs']}; mean units: {meta['mean_units']} (1 unit ≈ 1 ms of CPU); seed: {meta['seed']}",
         "",
     ]
+    noisy = noisy_measurements(results)
+    if noisy:
+        lines += [f"> **Warning:** the spread over repeats is above {NOISY_STD_FRACTION:.0%} of the mean for "
+                  f"{', '.join(noisy)}. The machine was busy; re-run on an idle machine before using these numbers.",
+                  ""]
     if "scalability" in results:
         lines += scalability_summary(results["scalability"], meta["scalability_policy"], meta["cpu_physical"])
     if "policies" in results:

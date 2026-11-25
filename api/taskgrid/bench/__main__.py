@@ -24,7 +24,7 @@ SCALABILITY_POLICY = "least_loaded"
 FAULTS_POLICY = "work_stealing"
 
 FULL = {"repeats": 3, "jobs": 200, "mean_units": 30, "pool": 4, "kills": 2, "heartbeat_ms": 250, "timeout_ms": 1000}
-QUICK = {"repeats": 1, "jobs": 60, "mean_units": 15, "pool": 3, "kills": 2, "heartbeat_ms": 100, "timeout_ms": 300,
+QUICK = {"repeats": 1, "jobs": 60, "mean_units": 15, "pool": 3, "kills": 2, "heartbeat_ms": 100, "timeout_ms": 500,
          "workers": [1, 2]}
 
 
@@ -96,9 +96,10 @@ class Progress:
 
 def engine_run(progress: Progress):
     from taskgrid.engine import EngineRun
+    from taskgrid.engine.jobs import calibrate
 
     def run(config: dict, label: str) -> dict:
-        engine = EngineRun(config)
+        engine = EngineRun(config, units_per_ms=calibrate())
         engine.start()
         try:
             result = engine.wait()
@@ -114,10 +115,11 @@ def engine_run(progress: Progress):
 
 
 def serial_run(progress: Progress):
-    from taskgrid.engine import run_serial
+    from taskgrid.engine import run_serial_isolated
+    from taskgrid.engine.jobs import calibrate
 
     def serial(workload: dict, label: str) -> float:
-        makespan_ms = float(run_serial(workload).makespan_ms)
+        makespan_ms = float(run_serial_isolated(workload, calibrate()).makespan_ms)  # same path as the API
         progress.step(label, makespan_ms)
         return makespan_ms
     return serial

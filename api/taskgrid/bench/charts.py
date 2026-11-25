@@ -245,13 +245,13 @@ def faults_chart(results: dict, policy: str, path: Path) -> Path:
         width = 0.38
         for offset, key, label, color in ((-width / 2, "detection_ms", "Detection (fault → declared dead)", DETECTION_COLOR),
                                           (width / 2, "recovery_ms", "Recovery (dead → its jobs done)", RECOVERY_COLOR)):
-            series = right.bar([x + offset for x in xs], [r[key] for r in faulty], width=width * 0.92,
+            series = right.bar([x + offset for x in xs], [r[key] or 0 for r in faulty], width=width * 0.92,
                                color=color, label=label)
-            right.bar_label(series, labels=[f"{r[key]:.0f}" for r in faulty], padding=3, fontsize=9,
-                            color=INK_SECONDARY)
+            right.bar_label(series, labels=["-" if r[key] is None else f"{r[key]:.0f}" for r in faulty], padding=3,
+                            fontsize=9, color=INK_SECONDARY)
         right.set_xticks(list(xs))
         right.set_xticklabels([scenario_label(r["scenario"]) for r in faulty])
-        top = max([r["detection_ms"] for r in faulty] + [r["recovery_ms"] for r in faulty] + [1])
+        top = max([r["detection_ms"] or 0 for r in faulty] + [r["recovery_ms"] or 0 for r in faulty] + [1])
         right.set_ylim(0, top * 1.25)
         right.set_ylabel("Time (ms)")
         right.yaxis.set_major_formatter(THOUSANDS)

@@ -1,7 +1,7 @@
 from taskgrid.bench import experiments as plans
 
 WORKLOAD = {"kind": "primes", "count": 10, "size_dist": "fixed", "mean_units": 5, "arrival": "burst", "rate": 50.0, "seed": 1}
-ENGINE = {"heartbeat_ms": 100, "timeout_ms": 300, "repeats": 2}
+ENGINE = {"heartbeat_ms": 100, "timeout_ms": 500, "repeats": 2}
 
 
 class FakeEngine:
@@ -15,7 +15,8 @@ class FakeEngine:
         faults = config["faults"]
         return {"makespan_ms": 1000 / len(config["workers"]) + 100 * len(faults), "latency_ms": {"p95": 50},
                 "imbalance": 1.0, "steals": 0, "lost": 0, "duplicates": 0,
-                "detection_ms": {"mean": 5 if faults else 0}, "recovery_ms": {"mean": 40 if faults else 0}}
+                "detection_ms": {"mean": 5} if faults else None, "recovery_ms": {"mean": 40} if faults else None,
+                "reassigned": 3 if faults else 0}
 
     def serial(self, workload: dict, label: str) -> float:
         self.calls.append((workload, label))
@@ -31,6 +32,15 @@ def test_scalability_plan_matches_planned_runs():
     assert results["amdahl"]["f"] == 0
     config = fake.calls[-1][0]
     assert config["policy"] == "least_loaded" and len(config["workers"]) == 4 and config["auto_restart"] is False
+
+
+def test_scalability_plan_forces_burst_arrival():
+    fake = FakeEngine()
+    params = {**ENGINE, "workload": {**WORKLOAD, "arrival": "stream"}, "worker_counts": [2], "policy": "least_loaded"}
+    plans.scalability(params, fake.run, fake.serial, cores=4)
+    workloads = [call[0] if "workload" not in call[0] else call[0]["workload"] for call in fake.calls]
+    assert [w["arrival"] for w in workloads] == ["burst"] * 4
+    assert params["workload"]["arrival"] == "stream"  # the caller's params are not modified
 
 
 def test_policies_plan_uses_profile_speeds():
