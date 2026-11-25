@@ -57,12 +57,13 @@ API process
 
 Every message is a dict with `"type"` and `"worker"` (worker id like `"W3"`).
 
-Scheduler → worker: `assign {jobs: [Job]}`, `steal {n}`, `hang {seconds | None}`,
+Scheduler → worker: `assign {jobs: [Job]}`, `steal {n, thief}`, `hang {seconds | None}`,
 `speed {speed}`, `shutdown {}`.
 
 Worker → scheduler: `ready {pid}`, `heartbeat {queued, running, completed, seq}`,
 `started {job_id, expected_ms}`, `done {job_id, result, cpu_ms, wall_ms}`,
-`stolen {job_ids: [...], jobs: [Job]}` (may be empty), `idle {}`.
+`stolen {thief, job_ids: [...], jobs: [Job]}` (may be empty), `idle {}`.
+`thief` travels with the steal so the reply is credited correctly even if the thief died meanwhile.
 
 `Job` = `{id: int, kind: str, units: int, attempt: int}`.
 
@@ -71,12 +72,13 @@ Worker → scheduler: `ready {pid}`, `heartbeat {queued, running, completed, seq
 - Job kinds, all deterministic and CPU-bound: `hash` (SHA-256 chain), `primes`
   (count primes in a range), `montecarlo` (seeded pi estimate), `matmul` (pure-Python
   matrix multiply). `mixed` picks kinds from the seed.
-- **Units**: at startup the engine calibrates how much work equals 1 ms of CPU on this
-  machine, so a job of `units = 40` takes about 40 ms here. Calibration result is cached per
-  process and exposed in `/api/system`.
-- A worker with `speed = 0.5` is a slower machine: after computing, it sleeps
-  `cpu_ms * (1/speed - 1)`. Sleeping does not use CPU, so it simulates heterogeneity (L4)
-  without stealing cores from other workers.
+- **Units**: at startup the engine calibrates, per job kind, how much work equals 1 ms of CPU
+  on this machine, so a job of `units = 40` takes about 40 ms here whatever its kind.
+  The result (`units_per_ms = {hash, primes, montecarlo, matmul}`) is cached per process and
+  exposed in `/api/system`.
+- `speed` is a fraction of full CPU speed (0.1–1.0). A worker with `speed = 0.5` is a slower
+  machine: after computing, it sleeps `cpu_ms * (1/speed - 1)`. Sleeping does not use CPU, so
+  it simulates heterogeneity (L4) without stealing cores from other workers.
 - `WorkloadSpec`: `kind`, `count` (1–5000), `size_dist` (`fixed | uniform | skewed`),
   `mean_units` (5–500), `arrival` (`burst` = all at t=0, `stream` = Poisson arrivals at
   `rate` jobs/s), `seed`. Same spec + seed always produces the same jobs.
@@ -99,8 +101,13 @@ A policy is a small class with `pick(job, workers) -> worker_id` and, for work s
 ### 2.5 Fault tolerance (`engine/fault.py`)
 
 - Every worker sends a heartbeat every `heartbeat_ms` (default 250) from its own thread (L7).
-- Worker state from the scheduler's view: `starting → idle/busy → suspect → dead`.
+- Worker state from the scheduler's view: `starting → idle/busy → suspect → dead`, plus
+  `hung` while an injected freeze has not yet timed out (shown as "Frozen" in the UI).
   `suspect` after `2 × heartbeat_ms` of silence, `dead` after `timeout_ms` (default 1000).
+  Suspect workers get no new jobs until they recover.
+- A crashed process is also noticed directly when it exits (cause `killed`, detected in a few
+  ms). A frozen process is still running, so only the heartbeat timeout can catch it (cause
+  `timeout`). This is why kill detection is near 0 ms and freeze detection is about `timeout_ms`.
 - When a worker is declared dead:
   1. **Fencing**: the scheduler terminates the process if it is still alive (a frozen worker
      must not come back and finish jobs nobody is waiting for).
@@ -216,7 +223,7 @@ with a matching HTTP status (400, 404, 409, 422, 500). Validation errors are 422
 | POST | `/api/runs/{id}/workers` | `{speed}` add worker |
 | POST | `/api/runs/{id}/workers/{wid}/kill` | |
 | POST | `/api/runs/{id}/workers/{wid}/hang` | `{seconds \| null}` |
-| POST | `/api/runs/{id}/workers/{wid}/speed` | `{speed}` (0.1–2.0) |
+| POST | `/api/runs/{id}/workers/{wid}/speed` | `{speed}` (0.1–1.0) |
 | POST | `/api/experiments` | `{kind, params}` → 202. 409 `engine_busy` |
 | GET | `/api/experiments` | paginated, newest first |
 | GET | `/api/experiments/{id}` | status, progress, results (chart-ready) |
