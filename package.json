@@ -1,0 +1,20 @@
+{
+  "name": "taskgrid",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TaskGrid - fault-tolerant parallel task scheduler with load balancing and a live dashboard",
+  "scripts": {
+    "db": "node scripts/db.mjs",
+    "setup:api": "node scripts/py.mjs --setup",
+    "migrate": "node scripts/py.mjs -m alembic upgrade head",
+    "api": "node scripts/py.mjs -m uvicorn taskgrid.api.app:app --host 127.0.0.1 --port 8020",
+    "web": "cd web && npm run dev",
+    "dev": "concurrently -k -n db,api,web -c blue,magenta,cyan \"npm:db\" \"npm:api\" \"npm:web\"",
+    "test": "node scripts/py.mjs -m pytest",
+    "bench": "node scripts/py.mjs -m taskgrid.bench"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7",
+    "embedded-postgres": "^19.0.0-beta.20"
+  }
+}
