@@ -1,4 +1,9 @@
-<p align="center"><img src="brand/taskgrid-logo.svg" alt="TaskGrid" width="300"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/taskgrid-logo-dark.svg">
+    <img src="brand/taskgrid-logo.svg" alt="TaskGrid" width="300">
+  </picture>
+</p>
 
 # TaskGrid
 
