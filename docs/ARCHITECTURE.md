@@ -14,7 +14,7 @@ A web dashboard shows it live and runs the performance experiments.
 |---|---|---|---|
 | Engine (the PDC core) | `api/taskgrid/engine` | Python 3.12, `multiprocessing`, `threading` | none |
 | API | `api/taskgrid/api` | FastAPI, Uvicorn, WebSocket | **8020** |
-| Database | `api/taskgrid/db`, `api/migrations` | PostgreSQL 17 (embedded), SQLAlchemy 2 Core, Alembic, psycopg 3 | **5438** |
+| Database | `api/taskgrid/db`, `api/migrations` | PostgreSQL (embedded), SQLAlchemy 2 Core, Alembic, psycopg 3 | **5438** |
 | Benchmarks | `api/taskgrid/bench` | Python CLI, matplotlib | none |
 | Dashboard | `web` | Next.js 15 (App Router), TypeScript, Tailwind 3.4, zustand, Recharts | **5190** |
 
@@ -355,5 +355,5 @@ npm run setup:api      # creates api/.venv and installs Python packages
 npm run migrate        # Alembic upgrade head
 npm run dev            # db + api (8020) + web (5190)
 npm test               # pytest
-npm run bench          # CLI experiments → reports/*.png, *.csv
+npm run bench          # CLI experiments → reports/runs/<timestamp>/ (CSVs, charts, summary.md)
 ```

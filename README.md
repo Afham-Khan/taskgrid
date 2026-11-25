@@ -37,15 +37,15 @@ turns those measurements into speedup, efficiency and fault-recovery charts.
 
 ```
 API process (FastAPI, port 8020)
- └─ EngineRun thread  = the scheduler ("manager")
-      │   owns the global queue, a mirror of every worker's queue,
-      │   the load-balancing policy and the heartbeat monitor
-      │
-      ├─ inbox Queue ──►  Worker process W1   main thread:      runs jobs (FIFO)
-      ├─ inbox Queue ──►  Worker process W2   receiver thread:  reads the inbox
-      ├─ inbox Queue ──►  Worker process W3   heartbeat thread: "I am alive" every 250 ms
-      └─ ...
-      ◄────────── one shared outbox Queue (all workers → scheduler)
+ â””â”€ EngineRun thread  = the scheduler ("manager")
+      â”‚   owns the global queue, a mirror of every worker's queue,
+      â”‚   the load-balancing policy and the heartbeat monitor
+      â”‚
+      â”œâ”€ inbox Queue â”€â”€â–º  Worker process W1   main thread:      runs jobs (FIFO)
+      â”œâ”€ inbox Queue â”€â”€â–º  Worker process W2   receiver thread:  reads the inbox
+      â”œâ”€ inbox Queue â”€â”€â–º  Worker process W3   heartbeat thread: "I am alive" every 250 ms
+      â””â”€ ...
+      â—„â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ one shared outbox Queue (all workers â†’ scheduler)
 ```
 
 Workers share no memory with the scheduler. Every message is a small dict
@@ -87,7 +87,7 @@ never slows the scheduler down.
 | Step | What happens |
 |---|---|
 | 1. Heartbeat | Each worker's heartbeat thread reports every `heartbeat_ms` (default 250 ms). |
-| 2. Suspect | Silent for 2 × `heartbeat_ms`: the worker is suspect and gets no new jobs. If it speaks again, it recovers. |
+| 2. Suspect | Silent for 2 Ã— `heartbeat_ms`: the worker is suspect and gets no new jobs. If it speaks again, it recovers. |
 | 3. Dead | Silent for `timeout_ms` (default 1000 ms): declared dead, cause `timeout` (a frozen worker). A process that has exited is declared dead at once, cause `killed`. |
 | 4. Fence | The scheduler terminates the process if it is still alive, so a frozen worker can never wake up and deliver stale results. |
 | 5. Re-queue | All its outstanding jobs (queued + running) return to the global queue with `attempt + 1` and are re-dispatched by the policy. Optionally a replacement worker is started. |
@@ -107,7 +107,7 @@ catch it.
 | Message passing | No shared memory; plain dict messages over inbox/outbox queues (`engine/messages.py`) | L6 |
 | MIMD and multithreading | Each worker process runs its own jobs on its own core; inside it, three threads cooperate (`engine/worker.py`) | L7 |
 | Performance analysis | Makespan, throughput, latency percentiles, utilization, imbalance, detection and recovery time; serial baseline (`engine/metrics.py`, `engine/serial.py`) | L10 |
-| Scalability | Speedup, efficiency, Karp–Flatt serial fraction and fitted Amdahl curve over 1 to 12 workers (`bench/`) | L13 |
+| Scalability | Speedup, efficiency, Karpâ€“Flatt serial fraction and fitted Amdahl curve over 1 to 12 workers (`bench/`) | L13 |
 | Scheduling | Scheduler loop, global queue, dispatch policies, Poisson arrivals (`engine/scheduler.py`, `engine/workload.py`) | L14 |
 
 ## Tech stack
@@ -165,7 +165,7 @@ Notes:
 
 ## Tests and benchmarks
 
-Tests (163 pytest tests for the engine, the API and the benchmark CLI; about 40 s).
+Tests (188 pytest tests for the engine, the API and the benchmark CLI; about a minute).
 PostgreSQL must be running (`npm run db`), because the API tests use `taskgrid_test`:
 
 ```
@@ -188,7 +188,7 @@ Each run writes a new folder `reports/runs/<timestamp>/`:
 | `scalability.csv`, `policies.csv`, `faults.csv` | Raw numbers per experiment |
 | `1_speedup.png` | Speedup vs ideal and the fitted Amdahl curve |
 | `2_efficiency.png` | Efficiency vs worker count |
-| `3_karp_flatt.png` | Karp–Flatt serial fraction |
+| `3_karp_flatt.png` | Karpâ€“Flatt serial fraction |
 | `4_policies.png` | Makespan per policy, equal and mixed worker speeds |
 | `5_imbalance.png` | Load imbalance per policy |
 | `6_faults.png` | Makespan overhead, detection and recovery time under faults |
@@ -201,23 +201,23 @@ idle machine (plugged in, not on battery saver). Timings change with background 
 
 ```
 TaskGrid/
-├── api/                      Python backend
-│   ├── taskgrid/
-│   │   ├── engine/           the scheduler, workers, policies, fault tolerance (PDC core)
-│   │   ├── api/              FastAPI app, REST routers, WebSocket hub, experiments runner
-│   │   ├── db/               tables and repository (SQLAlchemy Core)
-│   │   ├── bench/            benchmark CLI, analysis, charts, summary
-│   │   └── config.py         settings read from api/.env
-│   ├── migrations/           Alembic migrations
-│   ├── tests/                pytest: engine/, api/, bench/
-│   ├── requirements.txt
-│   └── pyproject.toml
-├── web/                      Next.js dashboard (dashboard branch)
-├── docs/                     ARCHITECTURE.md (the contract), SETUP.md
-├── scripts/                  db.mjs (embedded PostgreSQL), py.mjs (runs the venv Python)
-├── reports/runs/             benchmark output (not committed)
-├── brand/                    logo
-└── package.json              all npm run commands
+â”œâ”€â”€ api/                      Python backend
+â”‚   â”œâ”€â”€ taskgrid/
+â”‚   â”‚   â”œâ”€â”€ engine/           the scheduler, workers, policies, fault tolerance (PDC core)
+â”‚   â”‚   â”œâ”€â”€ api/              FastAPI app, REST routers, WebSocket hub, experiments runner
+â”‚   â”‚   â”œâ”€â”€ db/               tables and repository (SQLAlchemy Core)
+â”‚   â”‚   â”œâ”€â”€ bench/            benchmark CLI, analysis, charts, summary
+â”‚   â”‚   â””â”€â”€ config.py         settings read from api/.env
+â”‚   â”œâ”€â”€ migrations/           Alembic migrations
+â”‚   â”œâ”€â”€ tests/                pytest: engine/, api/, bench/
+â”‚   â”œâ”€â”€ requirements.txt
+â”‚   â””â”€â”€ pyproject.toml
+â”œâ”€â”€ web/                      Next.js dashboard (dashboard branch)
+â”œâ”€â”€ docs/                     ARCHITECTURE.md (the contract), SETUP.md
+â”œâ”€â”€ scripts/                  db.mjs (embedded PostgreSQL), py.mjs (runs the venv Python)
+â”œâ”€â”€ reports/runs/             benchmark output (not committed)
+â”œâ”€â”€ brand/                    logo
+â””â”€â”€ package.json              all npm run commands
 ```
 
 Engine modules (`api/taskgrid/engine/`):
@@ -227,8 +227,8 @@ Engine modules (`api/taskgrid/engine/`):
 | `scheduler.py` | The manager thread: global queue, dispatch, heartbeat checks, re-queue, exactly-once, snapshots |
 | `policies.py` | `RoundRobin`, `LeastLoaded`, `WorkStealing` |
 | `worker.py` | Worker process with job, receiver and heartbeat threads; speed simulation; freeze |
-| `messages.py` | Every scheduler ↔ worker message type |
-| `jobs.py` | The four CPU-bound job kinds and per-machine calibration (1 unit ≈ 1 ms of CPU) |
+| `messages.py` | Every scheduler â†” worker message type |
+| `jobs.py` | The four CPU-bound job kinds and per-machine calibration (1 unit â‰ˆ 1 ms of CPU) |
 | `workload.py` | Seeded job generation: sizes (fixed, uniform, skewed) and arrivals (burst, Poisson stream) |
 | `fault.py` | Heartbeat monitor, failure records, detection and recovery times |
 | `metrics.py` | Makespan, throughput, latency, utilization, imbalance, checksum |
@@ -244,7 +244,7 @@ screens, as specified in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):
 |---|---|
 | `/` Live | Set up a run, watch the worker grid (state, local queue, current job), global queue, KPIs, live throughput and activity feed; kill, freeze, slow down or add workers |
 | `/experiments` | Start the scalability, policies and faults experiments; progress and history |
-| `/experiments/[id]` | Speedup with ideal and Amdahl lines, efficiency, Karp–Flatt, policy comparison, fault recovery |
+| `/experiments/[id]` | Speedup with ideal and Amdahl lines, efficiency, Karpâ€“Flatt, policy comparison, fault recovery |
 | `/runs` | Run history with search, filters and pagination |
 | `/runs/[id]` | Metrics, per-worker Gantt timeline, latency histogram, event timeline, config |
 | `/guide` | Each PDC concept, where it shows in TaskGrid, and its lecture |
