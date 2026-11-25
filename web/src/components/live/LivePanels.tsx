@@ -18,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
-import { fmtClock, fmtInt, fmtMs, fmtNum, niceTicks } from "@/lib/format";
+import { droppedJobs, fmtClock, fmtInt, fmtMs, fmtNum, niceTicks } from "@/lib/format";
 import { useLive } from "@/store/live";
 import { Dot, STATE_DOT } from "@/components/ui/Badges";
 import { EmptyState } from "@/components/ui/Feedback";
@@ -66,9 +66,10 @@ export function KpiStrip() {
   const t = run.totals;
   const pct = t.total ? t.completed / t.total : 0;
   const liveLost = Math.max(0, t.total - t.pending - t.queued - t.running - t.completed);
-  const lost = finished?.run_id === run.run_id && finished.metrics ? finished.metrics.lost : liveLost;
   const active = run.status === "running" || run.status === "starting";
   const stopped = run.status === "stopped";
+  const final = finished?.run_id === run.run_id ? finished.metrics : null;
+  const lost = final ? (stopped ? droppedJobs(final) : final.lost) : liveLost;
   return (
     <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border shadow-card sm:grid-cols-4 min-[1700px]:grid-cols-7 [&>*]:bg-surface">
       <div className="order-first col-span-2 min-w-0 min-[1700px]:order-none min-[1700px]:col-span-1">
@@ -281,7 +282,7 @@ export function RunSummary() {
           </h2>
           <p className="mt-0.5 text-sm text-muted">
             {m && stopped
-              ? `${fmtInt(m.completed)} jobs finished before the stop; the other ${fmtInt(m.lost)} were dropped, not lost.`
+              ? `${fmtInt(m.completed)} jobs finished before the stop; the other ${fmtInt(droppedJobs(m))} were dropped, not lost.`
               : m
               ? `${fmtInt(m.completed)} jobs, ${fmtInt(m.lost)} lost, ${fmtInt(m.reassigned)} reassigned after ${fmtInt(m.failures)} ${m.failures === 1 ? "failure" : "failures"}.`
               : finished.status === "failed"
@@ -308,7 +309,7 @@ export function RunSummary() {
             ["p95 latency", fmtMs(m.latency_ms.p95)],
             ["Imbalance", fmtNum(m.imbalance, 2)],
             ["Steals", fmtInt(m.steals)],
-            [stopped ? "Not run" : "Lost", fmtInt(m.lost)],
+            stopped ? ["Not run", fmtInt(droppedJobs(m))] : ["Lost", fmtInt(m.lost)],
           ].map(([k, v]) => (
             <div key={k} className="min-w-0">
               <dt className="text-2xs text-muted">{k}</dt>

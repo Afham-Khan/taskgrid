@@ -58,8 +58,9 @@ export function LegendRow({ items }: { items: { label: string; swatch: ReactNode
   );
 }
 
-export const SpeedupChart = memo(function SpeedupChart({ r }: { r: ScalabilityResults }) {
+export const SpeedupChart = memo(function SpeedupChart({ r, cores }: { r: ScalabilityResults; cores: { physical: number; logical: number } }) {
   const maxP = Math.max(...r.points.map((p) => p.p));
+  const marked = cores.physical <= maxP;
   const ideal = [
     { p: 1, ideal: 1 },
     { p: maxP, ideal: maxP },
@@ -74,6 +75,9 @@ export const SpeedupChart = memo(function SpeedupChart({ r }: { r: ScalabilityRe
           { label: "Measured", swatch: <span className="h-2 w-2 rounded-full bg-fg" /> },
           { label: `Amdahl fit (f = ${fmtNum(r.amdahl.f * 100, 1)}%)`, swatch: <span className="w-4 border-t-2 border-dashed border-state-stolen" /> },
           { label: "Ideal (linear)", swatch: <span className="w-4 border-t border-dotted border-muted" /> },
+          ...(marked
+            ? [{ label: `${cores.physical} physical cores (${cores.logical} logical)`, swatch: <span className="w-4 border-t-2 border-dotted border-brand" /> }]
+            : []),
         ]}
       />
       <div className="h-[280px]" role="img" aria-label="Speedup versus number of workers, with ideal line and Amdahl curve">
@@ -83,7 +87,7 @@ export const SpeedupChart = memo(function SpeedupChart({ r }: { r: ScalabilityRe
             <XAxis dataKey="p" type="number" domain={[1, maxP]} ticks={r.points.map((p) => p.p)} allowDecimals={false} tickLine={false} label={{ value: "workers", position: "insideBottomRight", offset: -2, fontSize: 11, fill: "rgb(var(--muted))" }} />
             <YAxis type="number" domain={[0, yTicks[yTicks.length - 1]]} ticks={yTicks} allowDecimals={false} tickLine={false} width={44} />
             <Tooltip contentStyle={tooltipStyle} labelFormatter={(v) => `${v} workers`} formatter={(v, n) => [`${fmtNum(Number(v), 2)}×`, String(n)]} />
-            {r.cores <= maxP && <ReferenceLine x={r.cores} stroke="rgb(var(--brand))" strokeDasharray="2 3" label={{ value: `${r.cores} CPUs`, position: "insideTopLeft", fontSize: 10, fill: "rgb(var(--brand-text))" }} />}
+            {marked && <ReferenceLine x={cores.physical} stroke="rgb(var(--brand))" strokeDasharray="2 3" label={{ value: `${cores.physical} physical cores`, position: "insideTopLeft", fontSize: 10, fill: "rgb(var(--brand-text))" }} />}
             <Line data={ideal} dataKey="ideal" name="Ideal" stroke="rgb(var(--muted))" strokeDasharray="2 4" dot={false} isAnimationActive={false} />
             <Line data={curve} dataKey="speedup" name="Amdahl" stroke="rgb(var(--state-stolen))" strokeWidth={2} strokeDasharray="6 4" dot={false} isAnimationActive={false} />
             <Line data={r.points} dataKey="speedup" name="Measured" stroke="rgb(var(--fg))" strokeWidth={2} dot={{ r: 3.5, fill: "rgb(var(--fg))" }} isAnimationActive={false} />

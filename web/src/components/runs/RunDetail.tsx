@@ -23,6 +23,7 @@ import { api, describeError } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { describeEvent } from "@/lib/explain";
 import {
+  droppedJobs,
   fmtDate,
   fmtInt,
   fmtMs,
@@ -346,7 +347,7 @@ export function RunDetail({ id }: { id: string }) {
           <MetricCard icon={<Timer className="h-3.5 w-3.5" />} label="p95 latency" value={fmtMs(m.latency_ms.p95)} sub={`p50 ${fmtMs(m.latency_ms.p50)} · p99 ${fmtMs(m.latency_ms.p99)}`} />
           <MetricCard icon={<Scale className="h-3.5 w-3.5" />} label="Imbalance" value={fmtNum(m.imbalance, 2)} sub="max ÷ mean busy time (1.00 = perfect)" />
           {run.status === "stopped" ? (
-            <MetricCard icon={<ShieldCheck className="h-3.5 w-3.5" />} label="Not run" value={fmtInt(m.lost)} sub="dropped when the run was stopped" />
+            <MetricCard icon={<ShieldCheck className="h-3.5 w-3.5" />} label="Not run" value={fmtInt(droppedJobs(m))} sub="dropped when the run was stopped" />
           ) : (
             <MetricCard icon={<ShieldCheck className="h-3.5 w-3.5" />} label="Lost jobs" tone={m.lost === 0 ? "good" : "bad"} value={<span className={m.lost === 0 ? "text-state-text-completed" : "text-state-text-dead"}>{fmtInt(m.lost)}</span>} sub={ignoredSummary(m.duplicates, m.late_ignored)} />
           )}

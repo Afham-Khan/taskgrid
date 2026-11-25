@@ -140,7 +140,10 @@ export function materialize(s: StoredRun): StoredRun {
   const res = runHeadless(s.run.config, s.run.id, s.run.name);
   s.result = res;
   s.run.metrics = s.run.status === "failed" ? null : res.metrics;
-  if (s.run.status === "stopped" && s.run.metrics) s.run.metrics = { ...s.run.metrics, completed: Math.round(s.run.metrics.completed * 0.6) };
+  if (s.run.status === "stopped" && s.run.metrics) {
+    const completed = Math.round(s.run.metrics.completed * 0.6);
+    s.run.metrics = { ...s.run.metrics, completed, lost: 0, dropped: s.run.metrics.completed - completed };
+  }
   s.run.workers = res.workers;
   return s;
 }
@@ -181,7 +184,7 @@ export function scalabilityResults(counts: number[], cores: number): Scalability
     const p = 1 + i * 0.5;
     return { p, speedup: +(1 / (f + (1 - f) / p)).toFixed(3) };
   }).filter((c) => c.p <= maxP);
-  return { points, serial_ms: serial, amdahl: { f, curve }, cores };
+  return { points, serial_ms: serial, amdahl: { f, curve }, cores: mockSystem.cpu_logical, cores_logical: mockSystem.cpu_logical, cores_physical: cores };
 }
 
 export function policyRows(profiles: WorkerProfileId[], policies: Policy[]): PolicyRow[] {

@@ -117,7 +117,10 @@ export interface Metrics {
   utilization: Record<string, number>;
   imbalance: number;
   completed: number;
+  /** Jobs lost by a fault in a run that finished (0 for stopped runs since `dropped` exists). */
   lost: number;
+  /** Jobs never completed because the run was stopped. Missing on rows stored before it existed. */
+  dropped?: number;
   duplicates: number;
   /** Messages from workers already declared dead, ignored by the scheduler. */
   late_ignored?: number;
@@ -236,7 +239,11 @@ export interface ScalabilityResults {
   points: ScalabilityPoint[];
   serial_ms: number;
   amdahl: { f: number; curve: { p: number; speedup: number }[] };
+  /** Logical CPUs (kept for older readers; same as `cores_logical`). */
   cores: number;
+  /** Missing on results stored before they existed. */
+  cores_logical?: number;
+  cores_physical?: number | null;
 }
 export interface PolicyRow {
   policy: Policy;

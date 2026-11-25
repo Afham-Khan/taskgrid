@@ -6,7 +6,7 @@ import Link from "next/link";
 import { ChevronLeft, ChevronRight, History, Search, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { fmtInt, fmtMs, fmtNum, fmtRelative, fmtDate, POLICY_LABEL, shortId, STATUS_LABEL } from "@/lib/format";
+import { droppedJobs, fmtInt, fmtMs, fmtNum, fmtRelative, fmtDate, POLICY_LABEL, shortId, STATUS_LABEL } from "@/lib/format";
 import type { Policy, Run, RunSource, RunStatus, RunsQuery } from "@/lib/types";
 import { useAsync } from "@/lib/useAsync";
 import { useLive } from "@/store/live";
@@ -40,7 +40,7 @@ function Lost({ run }: { run: Run }) {
   if (!run.metrics) return <span className="text-subtle">–</span>;
   if (run.status === "stopped")
     return (
-      <span className="num text-muted" title={`Stopped: ${fmtInt(run.metrics.lost)} jobs were dropped, not lost`}>
+      <span className="num text-muted" title={`Stopped: ${fmtInt(droppedJobs(run.metrics))} jobs were dropped, not lost`}>
         –
       </span>
     );

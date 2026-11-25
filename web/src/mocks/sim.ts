@@ -545,6 +545,7 @@ export class Sim {
       imbalance: +imbalance.toFixed(3),
       completed: done.length,
       lost: this.status === "completed" ? this.jobs.length - done.length : 0,
+      dropped: this.status === "stopped" ? this.jobs.length - done.length : 0,
       duplicates: this.counters.duplicates,
       reassigned: this.counters.reassigned,
       steals: this.counters.steals,

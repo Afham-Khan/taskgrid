@@ -66,7 +66,7 @@ export function describeEvent(e: EngineEvent): Described | null {
 
 /* ---------- experiment interpretation ---------- */
 
-export function explainSpeedup(r: ScalabilityResults): string {
+export function explainSpeedup(r: ScalabilityResults, cores: { physical: number; logical: number }): string {
   const pts = [...r.points].sort((a, b) => a.p - b.p);
   if (pts.length < 2) return "Run with at least two worker counts to see how speedup grows.";
   const best = pts.reduce((a, b) => (b.speedup > a.speedup ? b : a));
@@ -82,8 +82,8 @@ export function explainSpeedup(r: ScalabilityResults): string {
   const head = `With ${best.p} workers the jobs finish ${fmtNum(best.speedup, 2)}× faster than one process.`;
   const limit = `Amdahl's law with a serial fraction of ${fmtNum(r.amdahl.f * 100, 1)}% caps the speedup at ${fmtNum(1 / r.amdahl.f, 1)}×.`;
   if (plateau !== null) {
-    const cores = plateau === r.cores ? `: this machine has ${r.cores} logical CPUs` : "";
-    return `${head} Speedup stops growing after ${plateau} workers${cores}. ${limit}`;
+    const why = plateau === cores.physical ? `: this machine has ${cores.physical} physical cores (${cores.logical} logical)` : "";
+    return `${head} Speedup stops growing after ${plateau} workers${why}. ${limit}`;
   }
   return `${head} ${limit}`;
 }

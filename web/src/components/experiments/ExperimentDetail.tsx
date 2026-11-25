@@ -12,7 +12,7 @@ import {
   explainPolicies,
   explainSpeedup,
 } from "@/lib/explain";
-import { fmtDate, fmtInt, fmtMs, fmtNum, fmtPct, KIND_LABEL, plural, POLICY_BG, POLICY_LABEL, PROFILE_LABEL } from "@/lib/format";
+import { coreCounts, fmtDate, fmtInt, fmtMs, fmtNum, fmtPct, KIND_LABEL, plural, POLICY_BG, POLICY_LABEL, PROFILE_LABEL } from "@/lib/format";
 import type { DisplayState, Experiment, FaultsResults, Policy, PoliciesResults, ScalabilityResults } from "@/lib/types";
 import { useAsync } from "@/lib/useAsync";
 import { useLive } from "@/store/live";
@@ -30,20 +30,20 @@ const pm = (v: number, std?: number | null, f: (n: number) => string = fmtMs) =>
 
 function ScalabilityView({ r }: { r: ScalabilityResults }) {
   const best = r.points.reduce((a, b) => (b.speedup > a.speedup ? b : a));
-  const physical = useStatic((s) => s.system?.cpu_physical);
+  const cores = coreCounts(r, useStatic((s) => s.system?.cpu_physical));
   return (
     <>
       <div className="mb-5 grid grid-cols-2 gap-3 stagger md:grid-cols-4">
         <MetricCard icon={<Clock className="h-3.5 w-3.5" />} label="Serial time" value={fmtMs(r.serial_ms)} sub="one process, no messaging" />
         <MetricCard icon={<TrendingUp className="h-3.5 w-3.5" />} label="Best speedup" value={`${fmtNum(best.speedup, 2)}×`} sub={`with ${best.p} workers`} tone="brand" />
         <MetricCard icon={<Sigma className="h-3.5 w-3.5" />} label="Serial fraction f" value={fmtPct(r.amdahl.f, 1)} sub={`Amdahl limit ${fmtNum(1 / r.amdahl.f, 1)}×`} />
-        <MetricCard icon={<Cpu className="h-3.5 w-3.5" />} label="Logical CPUs" value={fmtInt(r.cores)} sub={physical ? `${fmtInt(physical)} physical cores, the hardware ceiling` : "the hardware ceiling"} />
+        <MetricCard icon={<Cpu className="h-3.5 w-3.5" />} label="Physical cores" value={fmtInt(cores.physical)} sub={`the hardware ceiling; ${fmtInt(cores.logical)} logical CPUs with hyper-threading`} />
       </div>
       <div className="mb-5 grid min-w-0 gap-5 xl:grid-cols-2">
         <Section title="Speedup" description="T(serial) ÷ T(p) against the ideal line and the fitted Amdahl curve" icon={<TrendingUp className="h-4 w-4" />} bodyClassName="px-2 pb-4 pt-3">
-          <SpeedupChart r={r} />
+          <SpeedupChart r={r} cores={cores} />
           <div className="px-2">
-            <Reading>{explainSpeedup(r)}</Reading>
+            <Reading>{explainSpeedup(r, cores)}</Reading>
           </div>
         </Section>
         <Section title="Efficiency" description="Speedup ÷ workers: how much of each added worker is used" icon={<Gauge className="h-4 w-4" />} bodyClassName="px-2 pb-4 pt-3">

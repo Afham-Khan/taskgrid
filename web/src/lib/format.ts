@@ -1,4 +1,4 @@
-import type { Policy, RunStatus, WorkerProfileId, WorkloadKind } from "./types";
+import type { Metrics, Policy, RunStatus, ScalabilityResults, WorkerProfileId, WorkloadKind } from "./types";
 
 export const POLICY_LABEL: Record<Policy, string> = {
   round_robin: "Round robin",
@@ -153,4 +153,15 @@ export function shortId(id: string): string {
 
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${fmtInt(n)} ${n === 1 ? one : many}`;
+}
+
+/** Jobs a stopped run never completed. Rows stored before `dropped` existed counted them as `lost`. */
+export function droppedJobs(m: Metrics): number {
+  return m.dropped ?? m.lost;
+}
+
+/** Physical and logical cores of a scalability result; older results only stored the logical count. */
+export function coreCounts(r: ScalabilityResults, systemPhysical?: number | null): { physical: number; logical: number } {
+  const logical = r.cores_logical ?? r.cores;
+  return { physical: r.cores_physical ?? systemPhysical ?? logical, logical };
 }
