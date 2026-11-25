@@ -11,7 +11,8 @@
     "web": "cd web && npm run dev",
     "dev": "concurrently -k -n db,api,web -c blue,magenta,cyan \"npm:db\" \"npm:api\" \"npm:web\"",
     "test": "node scripts/py.mjs -m pytest",
-    "bench": "node scripts/py.mjs -m taskgrid.bench"
+    "bench": "node scripts/py.mjs -m taskgrid.bench",
+    "bench:quick": "node scripts/py.mjs -m taskgrid.bench --quick"
   },
   "devDependencies": {
     "concurrently": "^10.0.7",
