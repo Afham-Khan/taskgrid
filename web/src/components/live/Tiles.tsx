@@ -43,7 +43,7 @@ export function TileRow({
         <JobTile key={it.id} item={it} stolen={!!stolen?.[it.id]} />
       ))}
       {total > items.length && (
-        <span className="ml-1 font-mono text-2xs text-muted">+{fmtInt(total - items.length)}</span>
+        <span className="ml-1 num text-2xs text-muted">+{fmtInt(total - items.length)}</span>
       )}
     </div>
   );

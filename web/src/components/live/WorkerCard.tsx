@@ -60,7 +60,7 @@ export const WorkerCard = memo(function WorkerCard({ id }: { id: string }) {
   const paused = state === "hung" || state === "suspect";
   const live = controllable && !dead;
 
-  const hbTone = dead ? "text-state-text-dead" : w.heartbeat_age_ms > 500 ? "text-state-text-suspect" : "text-muted";
+  const hbTone = dead ? "text-state-text-dead" : (w.heartbeat_age_ms ?? 0) > 500 ? "text-state-text-suspect" : "text-muted";
 
   return (
     <article
@@ -127,7 +127,7 @@ export const WorkerCard = memo(function WorkerCard({ id }: { id: string }) {
               <span className="truncate text-fg-2">
                 <span className="font-mono text-fg">#{w.current.id}</span> · {KIND_LABEL[w.current.kind]}
               </span>
-              <span className="shrink-0 font-mono text-muted">{w.current.units} u</span>
+              <span className="shrink-0 num text-muted">{w.current.units} u</span>
             </div>
             <JobProgress job={w.current} paused={paused} frozen={state === "hung"} />
           </>
@@ -141,7 +141,7 @@ export const WorkerCard = memo(function WorkerCard({ id }: { id: string }) {
       <div>
         <div className="mb-1.5 flex items-center justify-between text-2xs">
           <span className="label">Local queue</span>
-          <span className="font-mono text-muted">{fmtInt(w.queue_len)}</span>
+          <span className="num text-muted">{fmtInt(w.queue_len)}</span>
         </div>
         <TileRow items={w.queue} total={w.queue_len} stolen={stolen} empty={dead ? "–" : "Empty"} className="min-h-[10px]" />
       </div>
@@ -149,15 +149,15 @@ export const WorkerCard = memo(function WorkerCard({ id }: { id: string }) {
       <footer className="mt-auto flex items-center gap-3 border-t border-border/70 pt-2.5 text-xs text-muted">
         <span className="inline-flex items-center gap-1" title="Jobs completed">
           <CheckCircle2 className="h-3.5 w-3.5 text-state-text-completed" aria-hidden />
-          <span className="font-mono text-fg">{fmtInt(w.completed)}</span>
+          <span className="num text-fg">{fmtInt(w.completed)}</span>
           <span className="sr-only">completed</span>
         </span>
         <span className="inline-flex items-center gap-1" title="Busy time">
-          <span className="font-mono">{fmtMs(w.busy_ms)}</span> busy
+          <span className="num">{fmtMs(w.busy_ms)}</span> busy
         </span>
         <span className={cn("ml-auto inline-flex items-center gap-1", hbTone)} title="Time since last heartbeat">
           <HeartPulse className="h-3.5 w-3.5" aria-hidden />
-          <span className="font-mono">{fmtMs(w.heartbeat_age_ms)}</span>
+          <span className="num">{fmtMs(w.heartbeat_age_ms)}</span>
         </span>
       </footer>
     </article>

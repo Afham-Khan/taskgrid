@@ -27,6 +27,8 @@ export function describeEvent(e: EngineEvent): Described | null {
     case "worker.started":
       return { text: `${w} is up${e.speed != null ? ` at ${fmtSpeed(e.speed)} speed` : ""}.`, tone: "neutral" };
     case "worker.added":
+      if (e.reason === "restart" && typeof e.replaces === "string")
+        return { text: `${w} replaces ${e.replaces} (auto-restart)${e.speed != null ? ` at ${fmtSpeed(e.speed)} speed` : ""}.`, tone: "completed" };
       return { text: `${w} joined the pool${e.speed != null ? ` at ${fmtSpeed(e.speed)} speed` : ""}.`, tone: "completed" };
     case "worker.suspect":
       return { text: `${w} missed its heartbeats and is now suspect.`, tone: "suspect" };
@@ -53,6 +55,7 @@ export function describeEvent(e: EngineEvent): Described | null {
         tone: "stolen",
       };
     case "fault.injected":
+      if (e.skipped) return { text: `Scheduled fault skipped: ${w} was already down.`, tone: "neutral" };
       if (e.action === "kill") return { text: `Fault injected: kill ${w}.`, tone: "dead" };
       if (e.action === "hang") return { text: `Fault injected: freeze ${w}.`, tone: "frozen" };
       return null;
@@ -79,7 +82,7 @@ export function explainSpeedup(r: ScalabilityResults): string {
   const head = `With ${best.p} workers the jobs finish ${fmtNum(best.speedup, 2)}× faster than one process.`;
   const limit = `Amdahl's law with a serial fraction of ${fmtNum(r.amdahl.f * 100, 1)}% caps the speedup at ${fmtNum(1 / r.amdahl.f, 1)}×.`;
   if (plateau !== null) {
-    const cores = plateau === r.cores ? `: this machine has ${r.cores} physical cores` : "";
+    const cores = plateau === r.cores ? `: this machine has ${r.cores} logical CPUs` : "";
     return `${head} Speedup stops growing after ${plateau} workers${cores}. ${limit}`;
   }
   return `${head} ${limit}`;
@@ -89,6 +92,8 @@ export function explainEfficiency(r: ScalabilityResults): string {
   const pts = [...r.points].sort((a, b) => a.p - b.p);
   const good = pts.filter((p) => p.efficiency >= 0.8);
   const last = pts[pts.length - 1];
+  if (last.efficiency >= 0.8)
+    return `Efficiency stays above 80% for every worker count measured (${fmtNum(last.efficiency * 100, 0)}% at ${last.p} workers): each added worker is still well used.`;
   const keep = good.length ? `Efficiency stays above 80% up to ${good[good.length - 1].p} workers` : "Efficiency drops below 80% early";
   return `${keep}, then falls to ${fmtNum(last.efficiency * 100, 0)}% at ${last.p} workers: extra workers spend more time waiting for a core than computing.`;
 }
@@ -122,7 +127,7 @@ export function explainFaults(rows: FaultRow[]): string {
   if (!faults.length) return "No fault scenarios in this experiment.";
   const lost = rows.reduce((a, r) => a + r.lost, 0);
   const worst = faults.reduce((a, b) => (b.overhead_pct > a.overhead_pct ? b : a));
-  const det = faults.map((r) => r.detection_ms ?? 0);
-  const detMean = det.reduce((a, b) => a + b, 0) / det.length;
-  return `${lost === 0 ? "No job was lost in any scenario." : `${lost} jobs were lost.`} Failures were detected in about ${fmtMs(detMean)} (the heartbeat timeout). The worst case, ${worst.scenario.replace("_", " ")}, added ${fmtNum(worst.overhead_pct, 1)}% to the total time: the cost of redoing the lost workers' share.`;
+  const det = faults.flatMap((r) => (r.detection_ms == null ? [] : [r.detection_ms]));
+  const detection = det.length ? ` Failures were detected in about ${fmtMs(det.reduce((a, b) => a + b, 0) / det.length)}.` : "";
+  return `${lost === 0 ? "No job was lost in any scenario." : `${lost} jobs were lost.`}${detection} The worst case, ${worst.scenario.replace("_", " ")}, added ${fmtNum(worst.overhead_pct, 1)}% to the total time: the cost of redoing the lost workers' share.`;
 }

@@ -18,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
-import { fmtClock, fmtInt, fmtMs, fmtNum } from "@/lib/format";
+import { fmtClock, fmtInt, fmtMs, fmtNum, niceTicks } from "@/lib/format";
 import { useLive } from "@/store/live";
 import { Dot, STATE_DOT } from "@/components/ui/Badges";
 import { EmptyState } from "@/components/ui/Feedback";
@@ -53,7 +53,7 @@ function Kpi({
         </span>
         <span className="truncate">{label}</span>
       </div>
-      <div className="mt-1.5 truncate font-mono text-xl font-medium leading-tight tracking-[-0.02em] text-fg">{children}</div>
+      <div className="mt-1.5 truncate num text-xl font-medium leading-tight tracking-[-0.02em] text-fg">{children}</div>
       {sub && <div className="mt-1 truncate text-xs text-muted">{sub}</div>}
     </div>
   );
@@ -68,6 +68,7 @@ export function KpiStrip() {
   const liveLost = Math.max(0, t.total - t.pending - t.queued - t.running - t.completed);
   const lost = finished?.run_id === run.run_id && finished.metrics ? finished.metrics.lost : liveLost;
   const active = run.status === "running" || run.status === "starting";
+  const stopped = run.status === "stopped";
   return (
     <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border shadow-card sm:grid-cols-4 min-[1700px]:grid-cols-7 [&>*]:bg-surface">
       <div className="order-first col-span-2 min-w-0 min-[1700px]:order-none min-[1700px]:col-span-1">
@@ -102,14 +103,20 @@ export function KpiStrip() {
       <Kpi icon={<ArrowLeftRight className="h-3.5 w-3.5" />} label="Steals" sub={t.duplicates ? `${t.duplicates} duplicate results ignored` : "idle workers helping"}>
         {fmtInt(t.steals)}
       </Kpi>
-      <Kpi
-        icon={<ShieldCheck className="h-3.5 w-3.5" />}
-        label="Lost jobs"
-        tone={lost === 0 ? "good" : undefined}
-        sub={lost === 0 ? "every job accounted for" : "jobs unaccounted for"}
-      >
-        <span className={lost === 0 ? "text-state-text-completed" : "text-state-text-dead"}>{fmtInt(lost)} lost</span>
-      </Kpi>
+      {stopped ? (
+        <Kpi icon={<ShieldCheck className="h-3.5 w-3.5" />} label="Not run" sub="dropped when the run was stopped">
+          {fmtInt(lost)}
+        </Kpi>
+      ) : (
+        <Kpi
+          icon={<ShieldCheck className="h-3.5 w-3.5" />}
+          label="Lost jobs"
+          tone={lost === 0 ? "good" : undefined}
+          sub={lost === 0 ? "every job accounted for" : "jobs unaccounted for"}
+        >
+          <span className={lost === 0 ? "text-state-text-completed" : "text-state-text-dead"}>{fmtInt(lost)} lost</span>
+        </Kpi>
+      )}
     </div>
   );
 }
@@ -119,12 +126,14 @@ export function GlobalQueue() {
   const len = useLive((s) => s.globalQueueLen);
   const pending = useLive((s) => s.run?.totals.pending ?? 0);
   const stolen = useLive((s) => s.stolen);
+  const policy = useLive((s) => s.run?.policy);
   return (
     <div className="card flex min-w-0 flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-4">
       <div className="flex shrink-0 items-center gap-2">
         <Inbox className="h-4 w-4 text-muted" aria-hidden />
         <span className="text-sm font-semibold text-fg">Global queue</span>
-        <span className="font-mono text-sm text-muted">{fmtInt(len)}</span>
+        <span className="num text-sm text-muted">{fmtInt(len)}</span>
+        {policy === "least_loaded" && len > 0 && <span className="text-xs text-muted">waiting for a free slot</span>}
       </div>
       <TileRow
         className="min-w-0 flex-1"
@@ -172,11 +181,12 @@ export const ThroughputChart = memo(function ThroughputChart() {
               <XAxis
                 dataKey="t"
                 type="number"
-                domain={["dataMin", "dataMax"]}
-                tickFormatter={(v: number) => `${Math.round(v / 1000)}s`}
+                domain={[data[0].t, data[data.length - 1].t]}
+                ticks={niceTicks(data[0].t, data[data.length - 1].t, 6, 1000)}
+                tickFormatter={(v: number) => `${Math.round(v / 1000)} s`}
                 tickLine={false}
                 axisLine={false}
-                minTickGap={28}
+                interval={0}
               />
               <YAxis tickLine={false} axisLine={false} width={44} allowDecimals={false} />
               <RTooltip
@@ -232,7 +242,7 @@ export const ActivityFeed = memo(function ActivityFeed() {
         <ol role="log" aria-label="Activity" className="max-h-[300px] overflow-y-auto py-1.5">
           {feed.map((f) => (
             <li key={f.id} className="flex items-start gap-3 px-4 py-1.5 animate-fade">
-              <span className="w-12 shrink-0 pt-px font-mono text-2xs text-subtle">{fmtClock(f.t)}</span>
+              <span className="w-12 shrink-0 pt-px num text-2xs text-subtle">{fmtClock(f.t)}</span>
               <Dot state={TONE_DOT[f.tone]} className="mt-[5px]" />
               <span className="min-w-0 flex-1 text-[13px] leading-snug text-fg-2">{f.text}</span>
             </li>
@@ -249,6 +259,7 @@ export function RunSummary() {
   if (!finished) return null;
   const m = finished.metrics;
   const ok = finished.status === "completed";
+  const stopped = finished.status === "stopped";
   return (
     <section aria-label="Run result" className="card animate-enter">
       <div className="flex flex-wrap items-start gap-3 p-4">
@@ -269,9 +280,13 @@ export function RunSummary() {
             {m && <span className="font-normal text-muted"> in {fmtMs(m.makespan_ms)}</span>}
           </h2>
           <p className="mt-0.5 text-sm text-muted">
-            {m
+            {m && stopped
+              ? `${fmtInt(m.completed)} jobs finished before the stop; the other ${fmtInt(m.lost)} were dropped, not lost.`
+              : m
               ? `${fmtInt(m.completed)} jobs, ${fmtInt(m.lost)} lost, ${fmtInt(m.reassigned)} reassigned after ${fmtInt(m.failures)} ${m.failures === 1 ? "failure" : "failures"}.`
-              : "No metrics were recorded."}
+              : finished.status === "failed"
+                ? "It ended without results, for example because the API restarted while it was running."
+                : "No metrics were recorded."}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -293,11 +308,11 @@ export function RunSummary() {
             ["p95 latency", fmtMs(m.latency_ms.p95)],
             ["Imbalance", fmtNum(m.imbalance, 2)],
             ["Steals", fmtInt(m.steals)],
-            ["Lost", fmtInt(m.lost)],
+            [stopped ? "Not run" : "Lost", fmtInt(m.lost)],
           ].map(([k, v]) => (
             <div key={k} className="min-w-0">
               <dt className="text-2xs text-muted">{k}</dt>
-              <dd className={cn("truncate font-mono text-sm text-fg", k === "Lost" && m.lost === 0 && "text-state-text-completed")}>{v}</dd>
+              <dd className={cn("truncate num text-sm text-fg", k === "Lost" && m.lost === 0 && "text-state-text-completed")}>{v}</dd>
             </div>
           ))}
         </dl>
@@ -306,7 +321,7 @@ export function RunSummary() {
   );
 }
 
-export function LiveEmpty({ onDemo, starting, disabled }: { onDemo: () => void; starting: boolean; disabled: boolean }) {
+export function LiveEmpty({ onDemo, starting, disabled, note }: { onDemo: () => void; starting: boolean; disabled: boolean; note: string }) {
   return (
     <div className="card">
       <EmptyState
@@ -332,7 +347,7 @@ export function LiveEmpty({ onDemo, starting, disabled }: { onDemo: () => void; 
         }
       />
       <p className="border-t border-border px-4 py-3 text-center text-xs text-muted">
-        Quick demo: 6 workers of mixed speed, work stealing, 800 jobs, and worker W3 is killed after 2.5 s.
+        {note}
       </p>
     </div>
   );

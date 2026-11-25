@@ -1,4 +1,4 @@
-/** Dev-only REST handler that answers like the real API (§4.1 envelope, §4.2 endpoints). */
+/** Dev-only REST handler that answers like the real API (Â§4.1 envelope, Â§4.2 endpoints). */
 import type { RawResponse } from "@/lib/api";
 import type { CreateExperimentBody, CreateRunBody, Policy, RunSource, RunStatus } from "@/lib/types";
 import { materialize, mockPresets, mockSystem } from "./fixtures";
@@ -39,7 +39,7 @@ export async function handleMockRequest(method: string, url: string, body?: unkn
     if (!id && method === "POST") {
       const b = body as CreateRunBody;
       const fields: Record<string, string> = {};
-      if (b.timeout_ms <= 2 * b.heartbeat_ms) fields["timeout_ms"] = "Timeout must be longer than two heartbeats.";
+      if (b.timeout_ms < Math.max(4 * b.heartbeat_ms, 500) || b.timeout_ms > 60000) fields["timeout_ms"] = "Use at least max(4 Ã— heartbeat, 500) ms and at most 60000 ms.";
       if (!b.workers?.length || b.workers.length > mockSystem.max_workers) fields["workers"] = "Use 1 to 16 workers.";
       if (!b.workload || b.workload.count < 1 || b.workload.count > 5000) fields["workload.count"] = "Use 1 to 5000 jobs.";
       if (Object.keys(fields).length) return fail(422, "validation_error", "Some fields are not valid.", { fields });
@@ -95,7 +95,7 @@ export async function handleMockRequest(method: string, url: string, body?: unkn
       if (!wid && method === "POST") {
         const speed = Number((body as { speed?: number })?.speed ?? 1);
         if (!(speed >= 0.1 && speed <= 1)) return fail(422, "validation_error", "Speed must be between 0.1 and 1.0.", { fields: { speed: "Use 0.1 to 1.0." } });
-        return ok({ worker: live.sim.addWorker(speed) }, 201);
+        return ok({ worker_id: live.sim.addWorker(speed) }, 201);
       }
       if (wid && action === "kill") return live.sim.kill(wid) ? ok({ worker: wid }) : fail(409, "invalid_worker_action", `${wid} is already down.`);
       if (wid && action === "hang") {

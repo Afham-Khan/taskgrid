@@ -9,18 +9,35 @@ import { GUIDE } from "./content";
 
 export function GuidePage() {
   const [active, setActive] = useState(GUIDE[0].id);
+  const [activeConcept, setActiveConcept] = useState(GUIDE[0].concepts[0]?.id);
 
   useEffect(() => {
-    const els = GUIDE.map((g) => document.getElementById(g.id)).filter(Boolean) as HTMLElement[];
-    const io = new IntersectionObserver(
-      (entries) => {
-        const visible = entries.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
-        if (visible[0]) setActive(visible[0].target.id);
-      },
-      { rootMargin: "-72px 0px -60% 0px" },
-    );
-    els.forEach((el) => io.observe(el));
-    return () => io.disconnect();
+    const concepts = GUIDE.flatMap((g) => g.concepts.map((c) => ({ section: g.id, concept: c.id })));
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      let current = concepts[0];
+      for (const item of concepts) {
+        const el = document.getElementById(item.concept);
+        if (el && el.getBoundingClientRect().top <= 140) current = item;
+      }
+      const doc = document.documentElement;
+      if (window.scrollY > 0 && window.innerHeight + window.scrollY >= doc.scrollHeight - 4) current = concepts[concepts.length - 1];
+      if (!current) return;
+      setActive(current.section);
+      setActiveConcept(current.concept);
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    update();
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+    };
   }, []);
 
   return (
@@ -52,25 +69,31 @@ export function GuidePage() {
       <div className="grid gap-8 lg:grid-cols-[200px_minmax(0,1fr)] xl:grid-cols-[220px_minmax(0,760px)]">
         <nav aria-label="On this page" className="hidden lg:block">
           <div className="sticky top-20">
-            <p className="label mb-3">On this page</p>
-            <ul className="space-y-0.5 border-l border-border">
+            <p className="label mb-2 px-2.5">On this page</p>
+            <ul className="space-y-0.5">
               {GUIDE.map((g) => (
                 <li key={g.id}>
                   <a
                     href={`#${g.id}`}
-                    aria-current={active === g.id ? "location" : undefined}
                     className={cn(
-                      "-ml-px block border-l py-1.5 pl-3 text-[13px] transition-colors",
-                      active === g.id ? "border-fg font-medium text-fg" : "border-transparent text-muted hover:text-fg",
+                      "block rounded px-2.5 py-1.5 text-[13px] transition-colors",
+                      active === g.id ? "font-semibold text-fg" : "text-fg-2 hover:bg-panel/70 hover:text-fg",
                     )}
                   >
                     {g.title}
                   </a>
                   {active === g.id && (
-                    <ul className="mb-1 animate-fade">
+                    <ul className="mb-2 mt-0.5 space-y-px">
                       {g.concepts.map((c) => (
                         <li key={c.id}>
-                          <a href={`#${c.id}`} className="block py-1 pl-6 text-xs text-muted hover:text-fg">
+                          <a
+                            href={`#${c.id}`}
+                            aria-current={activeConcept === c.id ? "location" : undefined}
+                            className={cn(
+                              "block rounded py-1 pl-5 pr-2.5 text-[13px] leading-5 transition-colors",
+                              activeConcept === c.id ? "bg-panel font-medium text-fg" : "text-muted hover:bg-panel/70 hover:text-fg",
+                            )}
+                          >
                             {c.title}
                           </a>
                         </li>
@@ -99,7 +122,7 @@ export function GuidePage() {
                   <article key={c.id} id={c.id} className="card scroll-mt-20 p-5">
                     <header className="flex items-start justify-between gap-3">
                       <h3 className="text-[15px] font-semibold text-fg">{c.title}</h3>
-                      <span className="shrink-0 rounded border border-border bg-panel px-1.5 py-0.5 font-mono text-2xs text-fg-2">
+                      <span className="shrink-0 rounded border border-border bg-panel px-1.5 py-0.5 num text-2xs text-fg-2">
                         {c.lecture}
                       </span>
                     </header>

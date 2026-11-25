@@ -95,7 +95,7 @@ export function MetricCard({
         </span>
         <span className="truncate text-xs font-medium">{label}</span>
       </div>
-      <div className="mt-2.5 truncate font-mono text-[22px] font-medium leading-none tracking-[-0.02em] text-fg">{value}</div>
+      <div className="mt-2.5 num truncate text-[22px] font-semibold leading-none tracking-[-0.01em] text-fg">{value}</div>
       {sub && <div className="mt-1.5 truncate text-xs text-muted">{sub}</div>}
     </div>
   );

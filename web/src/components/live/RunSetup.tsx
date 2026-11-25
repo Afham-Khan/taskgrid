@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Play, Settings2, Square } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { api } from "@/lib/api";
 import { speedLabel, KIND_LABEL, POLICY_HINT, POLICY_LABEL } from "@/lib/format";
-import type { Arrival, Policy, SizeDist, WorkloadKind, WorkloadSpec } from "@/lib/types";
+import type { Arrival, Policy, RunConfig, SizeDist, WorkloadKind, WorkloadSpec } from "@/lib/types";
 import { loadPresets, useStatic } from "@/store/static";
 import { useLive, selectEngineState } from "@/store/live";
 import { Button } from "@/components/ui/Button";
@@ -15,9 +15,21 @@ import { NumberField, Switch, Field, TextInput } from "@/components/ui/Fields";
 import { InlineAlert, Skeleton } from "@/components/ui/Feedback";
 import { POLICY_BG, PROFILE_LABEL } from "@/lib/format";
 import { control, useStartRun } from "./actions";
-import { FALLBACK_WORKLOAD, SPEED_OPTIONS, speedsFor } from "./config";
+import { FALLBACK_WORKLOAD, QUICK_DEMO_ID, SPEED_OPTIONS, speedsFor } from "./config";
 
 const POLICIES: Policy[] = ["round_robin", "least_loaded", "work_stealing"];
+
+function sameWorkload(a: WorkloadSpec, b: WorkloadSpec) {
+  return (
+    a.kind === b.kind &&
+    a.count === b.count &&
+    a.size_dist === b.size_dist &&
+    a.mean_units === b.mean_units &&
+    a.arrival === b.arrival &&
+    a.seed === b.seed &&
+    (a.arrival !== "stream" || a.rate === b.rate)
+  );
+}
 const KINDS: WorkloadKind[] = ["mixed", "hash", "primes", "montecarlo", "matmul"];
 
 function Disclosure({ title, children, defaultOpen = false }: { title: string; children: React.ReactNode; defaultOpen?: boolean }) {
@@ -55,7 +67,7 @@ export function RunSetup() {
   const [count, setCount] = useState(4);
   const [profile, setProfile] = useState("mixed");
   const [speeds, setSpeeds] = useState<number[]>([1, 0.5, 1, 0.75]);
-  const [presetId, setPresetId] = useState("quick");
+  const [presetId, setPresetId] = useState(QUICK_DEMO_ID);
   const [workload, setWorkload] = useState<WorkloadSpec>(FALLBACK_WORKLOAD);
   const [heartbeat, setHeartbeat] = useState(250);
   const [timeout, setTimeoutMs] = useState(1000);
@@ -65,20 +77,68 @@ export function RunSetup() {
     void loadPresets();
   }, []);
 
-  useEffect(() => {
+  const [prefilledFrom, setPrefilledFrom] = useState<string | null>(null);
+  const prefilled = useRef(false);
+
+  const applyDefaults = useCallback(() => {
     if (!presets) return;
-    const w = presets.workloads.find((x) => x.id === "quick") ?? presets.workloads[0];
+    const w = presets.workloads.find((x) => x.id === QUICK_DEMO_ID) ?? presets.workloads[0];
     if (w) {
       setPresetId(w.id);
       setWorkload(w.workload);
     }
-    setSpeeds(speedsFor(presets, "mixed", 4));
     const d = presets.defaults;
-    if (d?.policy) setPolicy(d.policy);
-    if (typeof d?.heartbeat_ms === "number") setHeartbeat(d.heartbeat_ms);
-    if (typeof d?.timeout_ms === "number") setTimeoutMs(d.timeout_ms);
-    if (typeof d?.auto_restart === "boolean") setAutoRestart(d.auto_restart);
+    const n = typeof d?.workers === "number" ? d.workers : 4;
+    setCount(n);
+    setProfile("mixed");
+    setSpeeds(speedsFor(presets, "mixed", n));
+    setPolicy(d?.policy ?? "work_stealing");
+    setHeartbeat(typeof d?.heartbeat_ms === "number" ? d.heartbeat_ms : 250);
+    setTimeoutMs(typeof d?.timeout_ms === "number" ? d.timeout_ms : 1000);
+    setAutoRestart(typeof d?.auto_restart === "boolean" ? d.auto_restart : true);
   }, [presets]);
+
+  /** Start from the last live run's settings so the form matches what was just on screen. */
+  const applyConfig = useCallback(
+    (c: RunConfig) => {
+      const n = c.workers.length;
+      const runSpeeds = c.workers.map((w) => w.speed);
+      const same = (a: number[]) => a.length === n && a.every((v, i) => v === runSpeeds[i]);
+      setPolicy(c.policy);
+      setCount(n);
+      setSpeeds(runSpeeds);
+      setProfile(presets?.worker_profiles.find((p) => same(speedsFor(presets, p.id, n)))?.id ?? "custom");
+      setWorkload(c.workload);
+      setPresetId(presets?.workloads.find((p) => sameWorkload(p.workload, c.workload))?.id ?? "custom");
+      setHeartbeat(c.heartbeat_ms);
+      setTimeoutMs(c.timeout_ms);
+      setAutoRestart(c.auto_restart);
+    },
+    [presets],
+  );
+
+  useEffect(() => {
+    if (!presets || prefilled.current) return;
+    const prefill = (config: RunConfig, from: string) => {
+      prefilled.current = true;
+      applyConfig(config);
+      setPrefilledFrom(from);
+    };
+    const last = useLive.getState().runConfig;
+    if (last?.source === "live") return prefill(last.config, last.name);
+    applyDefaults();
+    let cancelled = false;
+    api
+      .listRuns({ source: ["live"], per_page: 10 })
+      .then((page) => {
+        const run = page.data[0];
+        if (!cancelled && run && !prefilled.current) prefill(run.config, run.name);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [presets, applyConfig, applyDefaults]);
 
   const setWorkerCount = (n: number) => {
     setCount(n);
@@ -109,7 +169,13 @@ export function RunSetup() {
     setPresetId("custom");
   };
 
-  const timeoutError = timeout <= 2 * heartbeat ? "Timeout must be longer than two heartbeats." : undefined;
+  const minTimeout = Math.max(4 * heartbeat, 500);
+  const timeoutError =
+    timeout < minTimeout
+      ? `Timeout must be at least ${minTimeout} ms (four heartbeats, and never under 500 ms).`
+      : timeout > 60_000
+        ? "Timeout can be at most 60 000 ms."
+        : undefined;
   const offline = conn !== "open";
 
   const profileOptions = useMemo(
@@ -123,7 +189,7 @@ export function RunSetup() {
   const presetOptions = useMemo(
     () => [
       ...(presets?.workloads.map((w) => ({ value: w.id, label: w.label, hint: w.description })) ?? [
-        { value: "quick", label: "Quick demo", hint: "800 mixed jobs, heavy-tailed sizes." },
+        { value: QUICK_DEMO_ID, label: "Quick demo", hint: "Mixed jobs released at once." },
       ]),
       { value: "custom", label: "Custom", hint: "Edited in the advanced fields." },
     ],
@@ -136,7 +202,7 @@ export function RunSetup() {
       ...(name.trim() ? { name: name.trim() } : {}),
       policy,
       workers: speeds.map((speed) => ({ speed })),
-      workload: { ...workload, rate: workload.arrival === "stream" ? (workload.rate ?? 100) : null },
+      workload: { ...workload, rate: workload.rate ?? 50 },
       heartbeat_ms: heartbeat,
       timeout_ms: timeout,
       auto_restart: autoRestart,
@@ -150,6 +216,21 @@ export function RunSetup() {
         <h2 id="setup-title" className="text-sm font-semibold text-fg">
           Run setup
         </h2>
+        {prefilledFrom && (
+          <span className="ml-auto flex min-w-0 items-center gap-2 text-xs text-muted">
+            <span className="truncate">From {prefilledFrom}</span>
+            <button
+              type="button"
+              className="shrink-0 rounded font-medium text-fg-2 underline-offset-2 hover:text-fg hover:underline"
+              onClick={() => {
+                applyDefaults();
+                setPrefilledFrom(null);
+              }}
+            >
+              Reset
+            </button>
+          </span>
+        )}
       </div>
 
       {!presets && !presetsError ? (
@@ -274,7 +355,7 @@ export function RunSetup() {
               <SegmentedControl<Arrival>
                 label="Arrival"
                 value={workload.arrival}
-                onChange={(arrival) => patchWorkload({ arrival, rate: arrival === "stream" ? (workload.rate ?? 100) : null })}
+                onChange={(arrival) => patchWorkload({ arrival, rate: workload.rate ?? 50 })}
                 fill
                 size="sm"
                 options={[
@@ -299,13 +380,14 @@ export function RunSetup() {
           <Disclosure title="Fault tolerance">
             <div className="grid grid-cols-2 gap-3">
               <NumberField label="Heartbeat" value={heartbeat} onChange={setHeartbeat} min={50} max={2000} step={50} suffix="ms" />
-              <NumberField label="Timeout" value={timeout} onChange={setTimeoutMs} min={200} max={10000} step={100} suffix="ms" />
+              <NumberField label="Timeout" value={timeout} onChange={setTimeoutMs} min={500} max={60000} step={100} suffix="ms" />
             </div>
             {timeoutError ? (
               <p className="text-xs text-state-text-dead">{timeoutError}</p>
             ) : (
               <p className="text-xs text-muted">
-                Suspect after {2 * heartbeat} ms of silence, dead after {timeout} ms.
+                Suspect after {2 * heartbeat} ms of silence, dead after {timeout} ms. The timeout is at least four heartbeats so a
+                busy CPU is not mistaken for a dead worker.
               </p>
             )}
             <Switch

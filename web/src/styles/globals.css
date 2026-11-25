@@ -159,7 +159,7 @@
     @apply text-2xs font-medium uppercase tracking-[0.06em] text-muted;
   }
   .num {
-    @apply font-mono tabular-nums;
+    @apply whitespace-nowrap font-sans tabular-nums;
   }
   .scroll-x {
     @apply overflow-x-auto;

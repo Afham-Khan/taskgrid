@@ -12,10 +12,11 @@ import {
   explainPolicies,
   explainSpeedup,
 } from "@/lib/explain";
-import { fmtDate, fmtInt, fmtMs, fmtNum, fmtPct, KIND_LABEL, POLICY_BG, POLICY_LABEL, PROFILE_LABEL } from "@/lib/format";
+import { fmtDate, fmtInt, fmtMs, fmtNum, fmtPct, KIND_LABEL, plural, POLICY_BG, POLICY_LABEL, PROFILE_LABEL } from "@/lib/format";
 import type { DisplayState, Experiment, FaultsResults, Policy, PoliciesResults, ScalabilityResults } from "@/lib/types";
 import { useAsync } from "@/lib/useAsync";
 import { useLive } from "@/store/live";
+import { useStatic } from "@/store/static";
 import { Button } from "@/components/ui/Button";
 import { displayKey, STATE_DOT, Tag } from "@/components/ui/Badges";
 import { EmptyState, ErrorState, Skeleton, SkeletonCard } from "@/components/ui/Feedback";
@@ -29,13 +30,14 @@ const pm = (v: number, std?: number | null, f: (n: number) => string = fmtMs) =>
 
 function ScalabilityView({ r }: { r: ScalabilityResults }) {
   const best = r.points.reduce((a, b) => (b.speedup > a.speedup ? b : a));
+  const physical = useStatic((s) => s.system?.cpu_physical);
   return (
     <>
       <div className="mb-5 grid grid-cols-2 gap-3 stagger md:grid-cols-4">
         <MetricCard icon={<Clock className="h-3.5 w-3.5" />} label="Serial time" value={fmtMs(r.serial_ms)} sub="one process, no messaging" />
         <MetricCard icon={<TrendingUp className="h-3.5 w-3.5" />} label="Best speedup" value={`${fmtNum(best.speedup, 2)}×`} sub={`with ${best.p} workers`} tone="brand" />
         <MetricCard icon={<Sigma className="h-3.5 w-3.5" />} label="Serial fraction f" value={fmtPct(r.amdahl.f, 1)} sub={`Amdahl limit ${fmtNum(1 / r.amdahl.f, 1)}×`} />
-        <MetricCard icon={<Cpu className="h-3.5 w-3.5" />} label="Physical cores" value={fmtInt(r.cores)} sub="the hardware ceiling" />
+        <MetricCard icon={<Cpu className="h-3.5 w-3.5" />} label="Logical CPUs" value={fmtInt(r.cores)} sub={physical ? `${fmtInt(physical)} physical cores, the hardware ceiling` : "the hardware ceiling"} />
       </div>
       <div className="mb-5 grid min-w-0 gap-5 xl:grid-cols-2">
         <Section title="Speedup" description="T(serial) ÷ T(p) against the ideal line and the fitted Amdahl curve" icon={<TrendingUp className="h-4 w-4" />} bodyClassName="px-2 pb-4 pt-3">
@@ -58,7 +60,7 @@ function ScalabilityView({ r }: { r: ScalabilityResults }) {
           rows={[...r.points]
             .sort((a, b) => a.p - b.p)
             .map((p) => [
-              <span key="p" className="font-mono">{p.p}</span>,
+              <span key="p" className="num">{p.p}</span>,
               pm(p.t_ms, p.t_ms_std),
               `${fmtNum(p.speedup, 2)}×`,
               fmtPct(p.efficiency, 0),
@@ -119,9 +121,9 @@ function PoliciesView({ r }: { r: PoliciesResults }) {
 function FaultsView({ r }: { r: FaultsResults }) {
   const lost = r.rows.reduce((a, x) => a + x.lost, 0);
   const faults = r.rows.filter((x) => x.scenario !== "no_fault");
-  const det = faults.map((x) => x.detection_ms ?? 0);
-  const rec = faults.map((x) => x.recovery_ms ?? 0);
-  const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
+  const det = faults.flatMap((x) => (x.detection_ms == null ? [] : [x.detection_ms]));
+  const rec = faults.flatMap((x) => (x.recovery_ms == null ? [] : [x.recovery_ms]));
+  const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
   const atMs = Array.isArray(r.at_ms) ? r.at_ms[0] : r.at_ms;
   return (
     <>
@@ -134,12 +136,12 @@ function FaultsView({ r }: { r: FaultsResults }) {
           sub="across every scenario"
         />
         <MetricCard icon={<Activity className="h-3.5 w-3.5" />} label="Detection" value={fmtMs(avg(det))} sub="fault → declared dead" />
-        <MetricCard icon={<Clock className="h-3.5 w-3.5" />} label="Recovery" value={fmtMs(avg(rec))} sub="dead → its jobs done elsewhere" />
+        <MetricCard icon={<Clock className="h-3.5 w-3.5" />} label="Recovery" value={fmtMs(avg(rec))} sub={rec.length ? "dead → its jobs done elsewhere" : "no jobs had to be recovered"} />
         <MetricCard
           icon={<TrendingUp className="h-3.5 w-3.5" />}
           label="Worst overhead"
           value={`${fmtNum(Math.max(0, ...faults.map((x) => x.overhead_pct)), 1)}%`}
-          sub={atMs != null ? `kills at ${fmtMs(atMs)}` : "extra time vs no fault"}
+          sub={atMs != null ? `kill at ${fmtMs(atMs)}` : "extra time vs no fault"}
         />
       </div>
       <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
@@ -151,14 +153,15 @@ function FaultsView({ r }: { r: FaultsResults }) {
         </Section>
         <Section title="Scenarios" description={r.workers ? `${r.workers} workers, mean ± standard deviation` : "Mean ± standard deviation"} icon={<Table2 className="h-4 w-4" />}>
           <DataTable
-            head={["Scenario", "Makespan", "Overhead", "Detection", "Recovery", "Lost", "Dupes"]}
-            align={["l", "r", "r", "r", "r", "r", "r"]}
+            head={["Scenario", "Makespan", "Overhead", "Detection", "Recovery", "Moved", "Lost", "Dupes"]}
+            align={["l", "r", "r", "r", "r", "r", "r", "r"]}
             rows={r.rows.map((x) => [
               x.scenario === "no_fault" ? "No fault" : `Kill ${x.scenario.replace("kill_", "")}`,
               pm(x.makespan_ms, x.makespan_ms_std),
               x.scenario === "no_fault" ? "baseline" : `+${fmtNum(x.overhead_pct, 1)}%`,
               x.detection_ms == null ? "–" : pm(x.detection_ms, x.detection_ms_std),
               x.recovery_ms == null ? "–" : pm(x.recovery_ms, x.recovery_ms_std),
+              x.reassigned == null ? "–" : fmtNum(x.reassigned, x.reassigned % 1 ? 1 : 0),
               <span key="l" className={x.lost === 0 ? "text-state-text-completed" : "text-state-text-dead"}>
                 {x.lost}
               </span>,
@@ -195,9 +198,9 @@ function CurrentRun({ experimentId }: { experimentId: string }) {
       <div className="min-w-0 flex-1">
         <div className="mb-1 flex justify-between text-xs text-muted">
           <span>
-            <span className="font-mono text-fg-2">{fmtInt(run.totals.completed)}</span> / {fmtInt(run.totals.total)} jobs
+            <span className="num text-fg-2">{fmtInt(run.totals.completed)}</span> / {fmtInt(run.totals.total)} jobs
           </span>
-          <span className="font-mono">{fmtNum(run.throughput_jps, 1)}/s</span>
+          <span className="num">{fmtNum(run.throughput_jps, 1)}/s</span>
         </div>
         <div className="h-1 overflow-hidden rounded-full bg-panel">
           <div className="h-full origin-left rounded-full bg-state-completed transition-transform duration-300" style={{ transform: `scaleX(${pct})` }} />
@@ -209,11 +212,11 @@ function CurrentRun({ experimentId }: { experimentId: string }) {
 
 function paramsSummary(e: Experiment): string[] {
   const w = e.params.workload;
-  const base = [`${fmtInt(w.count)} ${KIND_LABEL[w.kind].toLowerCase()} jobs`, `${w.size_dist} sizes`, `${e.params.repeats} repeats`];
+  const base = [`${fmtInt(w.count)} ${KIND_LABEL[w.kind].toLowerCase()} jobs`, `${w.size_dist} sizes`, plural(e.params.repeats, "repeat")];
   if (e.kind === "scalability") return [`p = ${e.params.worker_counts.join(", ")}`, POLICY_LABEL[e.params.policy ?? "least_loaded"], ...base];
   if (e.kind === "policies")
     return [`${e.params.workers ?? 4} workers`, e.params.profiles.map((p) => PROFILE_LABEL[p]).join(" / "), ...base];
-  return [`up to ${e.params.kill_count} kills at ${Math.round(e.params.at_fraction * 100)}%`, POLICY_LABEL[e.params.policy], `${e.params.workers ?? 4} workers`, ...base];
+  return [`up to ${plural(e.params.kill_count, "kill")} at ${Math.round(e.params.at_fraction * 100)}%`, POLICY_LABEL[e.params.policy], `${e.params.workers ?? 4} workers`, ...base];
 }
 
 export function ExperimentDetail({ id }: { id: string }) {
@@ -328,7 +331,7 @@ export function ExperimentDetail({ id }: { id: string }) {
 
       {!running && exp.run_ids && exp.run_ids.length > 0 && (
         <p className="mt-5 text-xs text-muted">
-          Built from <span className="font-mono text-fg-2">{exp.run_ids.length}</span> stored runs. Find them on the{" "}
+          Built from <span className="num text-fg-2">{exp.run_ids.length}</span> stored {exp.run_ids.length === 1 ? "run" : "runs"}. Find them on the{" "}
           <Link href="/runs" className="text-fg underline underline-offset-2">
             Runs
           </Link>{" "}

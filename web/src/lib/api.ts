@@ -119,7 +119,7 @@ export const api = {
   runEvents: (id: string) => call<RunEvent[]>("GET", `/api/runs/${enc(id)}/events`),
   renameRun: (id: string, name: string) => call<Run>("PATCH", `/api/runs/${enc(id)}`, { name }),
   stopRun: (id: string) => call<Run>("POST", `/api/runs/${enc(id)}/stop`),
-  addWorker: (id: string, speed: number) => call<{ worker: string }>("POST", `/api/runs/${enc(id)}/workers`, { speed }),
+  addWorker: (id: string, speed: number) => call<{ worker_id: string }>("POST", `/api/runs/${enc(id)}/workers`, { speed }),
   killWorker: (id: string, wid: string) => call<unknown>("POST", `/api/runs/${enc(id)}/workers/${enc(wid)}/kill`),
   hangWorker: (id: string, wid: string, seconds: number | null) =>
     call<unknown>("POST", `/api/runs/${enc(id)}/workers/${enc(wid)}/hang`, { seconds }),

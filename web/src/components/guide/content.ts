@@ -94,7 +94,7 @@ export const GUIDE: Group[] = [
         title: "Scheduling policies",
         lecture: "L14",
         body: [
-          "Round robin hands jobs out in turn and ignores load and speed. Least loaded sends each job to the worker with the fewest outstanding jobs. Work stealing places jobs round robin, then lets idle workers take work from busy ones.",
+          "Round robin hands jobs out in turn and ignores load and speed. Least loaded keeps jobs in a global queue and hands them out on demand: each worker holds at most two (one running, one ready), and the next job goes to the worker with the fewest outstanding, so fast workers come back for work more often. Work stealing places jobs round robin, then lets idle workers take work from busy ones.",
           "A policy is one small class with pick(job, workers), so adding a policy means adding one class.",
         ],
         where: { label: "Experiments: policy comparison", href: "/experiments" },
@@ -138,7 +138,7 @@ export const GUIDE: Group[] = [
         body: [
           "After two missed heartbeats a worker becomes suspect (orange). If silence lasts past the timeout it is declared dead (red). A suspect worker that speaks again recovers.",
         ],
-        formula: ["suspect after 2 × heartbeat_ms,  dead after timeout_ms"],
+        formula: ["suspect after 2 × heartbeat_ms,  dead after timeout_ms ≥ max(4 × heartbeat_ms, 500)"],
         where: { label: "Live: worker states", href: "/" },
         modules: ["engine/fault.py"],
         owner: "Daniyal",

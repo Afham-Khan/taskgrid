@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { AlertTriangle, CloudOff, Lock, RefreshCw } from "lucide-react";
+import { AlertTriangle, CloudOff, Info, Lock, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { ApiError, describeError } from "@/lib/api";
 import { Button } from "./Button";
@@ -93,13 +93,14 @@ export function InlineAlert({
         tone === "info" && "border-border bg-panel text-fg-2",
       )}
     >
-      <AlertTriangle
-        className={cn(
-          "mt-px h-4 w-4 shrink-0",
-          tone === "error" ? "text-state-text-dead" : tone === "warn" ? "text-state-text-suspect" : "text-muted",
-        )}
-        aria-hidden
-      />
+      {tone === "info" ? (
+        <Info className="mt-px h-4 w-4 shrink-0 text-muted" aria-hidden />
+      ) : (
+        <AlertTriangle
+          className={cn("mt-px h-4 w-4 shrink-0", tone === "error" ? "text-state-text-dead" : "text-state-text-suspect")}
+          aria-hidden
+        />
+      )}
       <div className="min-w-0 flex-1">{children}</div>
       {action}
     </div>

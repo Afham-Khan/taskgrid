@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { ArrowRight, FlaskConical, Gauge, Play, ShieldCheck, Shuffle, X } from "lucide-react";
 import { api, describeError } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { fmtDate, fmtInt, fmtRelative, POLICY_LABEL, PROFILE_LABEL } from "@/lib/format";
+import { fmtDate, fmtInt, fmtRelative, plural, POLICY_LABEL, PROFILE_LABEL } from "@/lib/format";
 import type { CreateExperimentBody, Experiment, ExperimentKind, Policy, WorkerProfileId, WorkloadSpec } from "@/lib/types";
 import { useAsync } from "@/lib/useAsync";
 import { selectEngineState, useLive } from "@/store/live";
@@ -21,7 +21,7 @@ import { Select } from "@/components/ui/Select";
 import { toast } from "@/components/ui/Toast";
 import { EXP_STATUS, KIND_META } from "./meta";
 
-const BASE_WORKLOAD: WorkloadSpec = { kind: "mixed", count: 2000, size_dist: "uniform", mean_units: 40, arrival: "burst", rate: null, seed: 42 };
+const BASE_WORKLOAD: WorkloadSpec = { kind: "mixed", count: 2000, size_dist: "uniform", mean_units: 40, arrival: "burst", rate: 50, seed: 42 };
 const POLICIES: Policy[] = ["round_robin", "least_loaded", "work_stealing"];
 const PROFILES: WorkerProfileId[] = ["equal", "one_slow", "mixed", "slow_half"];
 const ICON: Record<ExperimentKind, ReactNode> = {
@@ -50,7 +50,7 @@ export function ProgressBar({ done, total, label }: { done: number; total: numbe
     <div>
       <div className="mb-1.5 flex items-baseline justify-between gap-2 text-xs">
         <span className="truncate text-fg-2">{label || "Preparing…"}</span>
-        <span className="shrink-0 font-mono text-muted">
+        <span className="shrink-0 num text-muted">
           {done}/{total}
         </span>
       </div>
@@ -194,11 +194,13 @@ export function ExperimentsPage() {
   const [pPolicies, setPPolicies] = useState<Policy[]>(POLICIES);
   const [pWorkers, setPWorkers] = useState(4);
   const [pRepeats, setPRepeats] = useState(3);
+  const [pJobs, setPJobs] = useState(2000);
 
   const [fKills, setFKills] = useState<"1" | "2" | "3">("2");
   const [fAt, setFAt] = useState(0.3);
   const [fPolicy, setFPolicy] = useState<Policy>("work_stealing");
   const [fRepeats, setFRepeats] = useState(3);
+  const [fJobs, setFJobs] = useState(2000);
 
   const runningFor = (kind: ExperimentKind) => {
     const e = data?.data.find((x) => x.kind === kind && (x.status === "running" || x.status === "queued"));
@@ -229,7 +231,7 @@ export function ExperimentsPage() {
         <ExperimentCard
           kind="scalability"
           running={runningFor("scalability")}
-          summary={`${sCounts.length} worker counts × ${sRepeats} repeats = ${sCounts.length * sRepeats} runs, plus one serial run.`}
+          summary={`${sCounts.length} worker counts × ${plural(sRepeats, "repeat")} = ${sCounts.length * sRepeats} runs, plus one serial run.`}
           build={() =>
             sCounts.length < 2
               ? (toast.error("Pick at least two worker counts"), null)
@@ -244,7 +246,7 @@ export function ExperimentsPage() {
             <div className="flex flex-wrap gap-1.5" role="group" aria-label="Worker counts">
               {countChoices.map((n) => (
                 <FilterChip key={n} active={sCounts.includes(n)} onClick={() => setSCounts(toggle(sCounts, n))}>
-                  <span className="font-mono">{n}</span>
+                  <span className="num">{n}</span>
                 </FilterChip>
               ))}
             </div>
@@ -259,14 +261,14 @@ export function ExperimentsPage() {
         <ExperimentCard
           kind="policies"
           running={runningFor("policies")}
-          summary={`${pProfiles.length} profiles × ${pPolicies.length} policies × ${pRepeats} repeats = ${pProfiles.length * pPolicies.length * pRepeats} runs on skewed jobs.`}
+          summary={`${pProfiles.length} profiles × ${pPolicies.length} policies × ${plural(pRepeats, "repeat")} = ${pProfiles.length * pPolicies.length * pRepeats} runs on skewed jobs.`}
           build={() =>
             !pProfiles.length || !pPolicies.length
               ? (toast.error("Pick at least one profile and one policy"), null)
               : {
                   kind: "policies",
                   params: {
-                    workload: { ...BASE_WORKLOAD, size_dist: "skewed" },
+                    workload: { ...BASE_WORKLOAD, size_dist: "skewed", count: pJobs },
                     profiles: pProfiles,
                     policies: pPolicies,
                     repeats: pRepeats,
@@ -298,16 +300,17 @@ export function ExperimentsPage() {
           <div className="grid grid-cols-2 gap-3">
             <NumberField label="Workers" value={pWorkers} onChange={setPWorkers} min={2} max={maxW} />
             <NumberField label="Repeats" value={pRepeats} onChange={setPRepeats} min={1} max={5} />
+            <NumberField label="Jobs" value={pJobs} onChange={setPJobs} min={100} max={5000} step={100} />
           </div>
         </ExperimentCard>
 
         <ExperimentCard
           kind="faults"
           running={runningFor("faults")}
-          summary={`${Number(fKills) + 1} scenarios × ${fRepeats} repeats = ${(Number(fKills) + 1) * fRepeats} runs. Kills happen at ${Math.round(fAt * 100)}% of the run.`}
+          summary={`${Number(fKills) + 1} scenarios × ${plural(fRepeats, "repeat")} = ${(Number(fKills) + 1) * fRepeats} runs. Kills happen at ${Math.round(fAt * 100)}% of the run.`}
           build={() => ({
             kind: "faults",
-            params: { workload: BASE_WORKLOAD, policy: fPolicy, kill_count: Number(fKills), at_fraction: fAt, repeats: fRepeats, workers: 4 },
+            params: { workload: { ...BASE_WORKLOAD, count: fJobs }, policy: fPolicy, kill_count: Number(fKills), at_fraction: fAt, repeats: fRepeats, workers: 4 },
           })}
         >
           <div>
@@ -333,8 +336,9 @@ export function ExperimentsPage() {
               options={[0.2, 0.3, 0.5, 0.7].map((v) => ({ value: v, label: `${v * 100}% of run` }))}
             />
             <NumberField label="Repeats" value={fRepeats} onChange={setFRepeats} min={1} max={5} />
+            <NumberField label="Jobs" value={fJobs} onChange={setFJobs} min={100} max={5000} step={100} />
+            <Select label="Policy" value={fPolicy} onChange={setFPolicy} options={policyOptions} />
           </div>
-          <Select label="Policy" value={fPolicy} onChange={setFPolicy} options={policyOptions} />
         </ExperimentCard>
       </div>
 
@@ -380,7 +384,7 @@ export function ExperimentsPage() {
             {data.meta.total > 10 && (
               <div className="flex items-center justify-between border-t border-border px-4 py-2.5 text-xs text-muted">
                 <span>
-                  Page <span className="font-mono">{page}</span> of <span className="font-mono">{Math.ceil(data.meta.total / 10)}</span>
+                  Page <span className="num">{page}</span> of <span className="num">{Math.ceil(data.meta.total / 10)}</span>
                 </span>
                 <div className="flex gap-2">
                   <Button size="sm" variant="ghost" disabled={page <= 1} onClick={() => setPage(page - 1)}>

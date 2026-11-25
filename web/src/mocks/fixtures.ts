@@ -43,7 +43,7 @@ export const mockPresets: Presets = {
   defaults: { policy: "work_stealing", heartbeat_ms: 250, timeout_ms: 1000, auto_restart: true },
   workloads: [
     {
-      id: "quick",
+      id: "quick_demo",
       label: "Quick demo",
       description: "800 mixed jobs, heavy-tailed sizes, all at once.",
       workload: { kind: "mixed", count: 800, size_dist: "skewed", mean_units: 40, arrival: "burst", rate: null, seed: 7 },

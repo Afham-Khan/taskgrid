@@ -128,9 +128,10 @@ function ThemeToggle() {
 
 function ConnectionPill() {
   const conn = useLive((s) => s.conn);
-  const engine = useLive(selectEngineState);
+  const liveEngine = useLive(selectEngineState);
   const online = conn === "open";
-  const engineLabel = engine === "running" ? "Running" : engine === "experiment" ? "Experiment" : "Idle";
+  const engine = online ? liveEngine : "idle";
+  const engineLabel = !online ? "Unknown" : engine === "running" ? "Running" : engine === "experiment" ? "Experiment" : "Idle";
   return (
     <div className="flex items-center gap-2">
       <Tooltip
@@ -168,9 +169,9 @@ function MachineInfo() {
     <Tooltip side="bottom" content={`${system.platform} · Python ${system.python}`}>
       <span className="hidden h-8 items-center gap-1.5 rounded-full px-2 text-xs text-muted lg:inline-flex" tabIndex={0}>
         <Cpu className="h-3.5 w-3.5" aria-hidden />
-        <span className="font-mono">{system.cpu_physical}</span> cores
+        <span className="num">{system.cpu_physical}</span> cores
         <span className="text-subtle">/</span>
-        <span className="font-mono">{system.cpu_logical}</span> threads
+        <span className="num">{system.cpu_logical}</span> threads
       </span>
     </Tooltip>
   );
@@ -213,7 +214,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <Sidebar />
       <div className="min-h-screen md:pl-16 lg:pl-56">
         <TopBar />
-        <main id="main" className="mx-auto w-full max-w-[1480px] px-4 pb-24 pt-6 sm:px-6 md:pb-10">
+        <main id="main" className="mx-auto w-full max-w-[1480px] px-4 pb-[calc(3.5rem+env(safe-area-inset-bottom)+2rem)] pt-6 sm:px-6 md:pb-10">
           {children}
         </main>
       </div>

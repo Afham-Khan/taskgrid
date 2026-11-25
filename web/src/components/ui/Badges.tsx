@@ -117,7 +117,7 @@ export function Tag({ children, className }: { children: ReactNode; className?: 
   return (
     <span
       className={cn(
-        "inline-flex h-5 items-center whitespace-nowrap rounded border border-border bg-panel px-1.5 font-mono text-2xs text-fg-2",
+        "inline-flex h-5 items-center whitespace-nowrap rounded border border-border bg-panel px-1.5 text-2xs font-medium tabular-nums text-fg-2",
         className,
       )}
     >

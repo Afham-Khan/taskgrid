@@ -14,7 +14,7 @@ export const POLICY_SHORT: Record<Policy, string> = {
 
 export const POLICY_HINT: Record<Policy, string> = {
   round_robin: "Hands jobs to workers in turn. Ignores load and speed.",
-  least_loaded: "Sends each job to the worker with the fewest jobs waiting.",
+  least_loaded: "Keeps jobs in a global queue and gives each worker at most two at a time, so fast workers take more.",
   work_stealing: "Round robin placement; idle workers take half of the busiest queue.",
 };
 
@@ -70,11 +70,35 @@ export function fmtNum(n: number | null | undefined, digits = 1): string {
 /** 840 ms, 4.21 s, 2m 05s */
 export function fmtMs(ms: number | null | undefined): string {
   if (ms == null || Number.isNaN(ms)) return "–";
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`;
+  if (ms < 1000) return `${Math.round(ms)}\u00a0ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)}\u00a0s`;
   const m = Math.floor(ms / 60_000);
   const s = Math.floor((ms % 60_000) / 1000);
   return `${m}m ${String(s).padStart(2, "0")}s`;
+}
+
+/** Short axis label: 0, 250 ms, 1 s, 2.5 s, 1m 30s */
+export function fmtTick(ms: number): string {
+  if (ms === 0) return "0";
+  if (ms < 1000) return `${Math.round(ms)}\u00a0ms`;
+  if (ms < 60_000) return `${+(ms / 1000).toFixed(2)}\u00a0s`;
+  return fmtMs(ms);
+}
+
+/** A 1, 2 or 5 × 10ⁿ step that splits `span` into about `target` parts. */
+export function niceStep(span: number, target: number): number {
+  const raw = Math.max(span, 1e-9) / Math.max(1, target);
+  const pow = Math.pow(10, Math.floor(Math.log10(raw)));
+  const n = raw / pow;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * pow;
+}
+
+/** Evenly spaced ticks on multiples of a nice step, inside [min, max]. */
+export function niceTicks(min: number, max: number, target: number, minStep = 0): number[] {
+  const step = Math.max(minStep, niceStep(max - min, target));
+  const out: number[] = [];
+  for (let t = Math.ceil(min / step) * step; t <= max + step * 1e-9; t += step) out.push(+t.toFixed(6));
+  return out;
 }
 
 /** Stopwatch style for the live clock: 00:04.2 */

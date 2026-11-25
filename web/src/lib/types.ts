@@ -119,6 +119,8 @@ export interface Metrics {
   completed: number;
   lost: number;
   duplicates: number;
+  /** Messages from workers already declared dead, ignored by the scheduler. */
+  late_ignored?: number;
   reassigned: number;
   steals: number;
   stolen_jobs: number;
@@ -259,6 +261,8 @@ export interface FaultRow {
   recovery_ms: number | null;
   lost: number;
   duplicates: number;
+  /** Mean jobs moved off dead workers. */
+  reassigned?: number;
   makespan_ms_std?: number;
   detection_ms_std?: number | null;
   recovery_ms_std?: number | null;
@@ -329,7 +333,8 @@ export interface WorkerSnapshot {
   current: CurrentJob | null;
   completed: number;
   busy_ms: number;
-  heartbeat_age_ms: number;
+  /** null until the first heartbeat arrives. */
+  heartbeat_age_ms: number | null;
 }
 
 export interface Totals {
@@ -355,7 +360,7 @@ export interface Snapshot {
   elapsed_ms: number;
   totals: Totals;
   throughput_jps: number;
-  latency_ms: { p50: number; p95: number };
+  latency_ms: { p50: number | null; p95: number | null };
   global_queue: QueueItem[];
   global_queue_len: number;
   workers: WorkerSnapshot[];
@@ -397,6 +402,11 @@ export interface EngineEvent {
   victim?: string;
   jobs?: number | number[];
   action?: "kill" | "hang" | "speed";
+  /** worker.added: "manual" or "restart" (then `replaces` names the dead worker). */
+  reason?: string;
+  replaces?: string;
+  /** fault.injected: true when the target was already down. */
+  skipped?: boolean;
   [key: string]: unknown;
 }
 

@@ -5,10 +5,12 @@
  * re-renders when its own worker changed; the throughput series is sampled at 2 Hz.
  */
 import { create } from "zustand";
-import { MOCK } from "@/lib/api";
+import { api, MOCK } from "@/lib/api";
 import { describeEvent, type Tone } from "@/lib/explain";
 import type {
   EngineEvent,
+  Run,
+  RunConfig,
   ExperimentProgressMsg,
   ExperimentStatus,
   Policy,
@@ -35,7 +37,7 @@ export interface RunMeta {
   elapsed_ms: number;
   totals: Totals;
   throughput_jps: number;
-  latency_ms: { p50: number; p95: number };
+  latency_ms: { p50: number | null; p95: number | null };
 }
 
 export interface FeedItem {
@@ -44,6 +46,14 @@ export interface FeedItem {
   type: EngineEvent["type"];
   text: string;
   tone: Tone;
+}
+
+/** The config a run was started with (the snapshot does not carry it). */
+export interface RunConfigInfo {
+  run_id: string;
+  name: string;
+  source: RunSource;
+  config: RunConfig;
 }
 
 export interface ExperimentLive extends ExperimentProgressMsg {
@@ -64,6 +74,7 @@ interface LiveState {
   stolen: Record<number, true>;
   finished: RunFinished | null;
   runSeq: number;
+  runConfig: RunConfigInfo | null;
   experiments: Record<string, ExperimentLive>;
   experimentSeq: number;
   dismissFinished: () => void;
@@ -82,6 +93,7 @@ export const useLive = create<LiveState>()((set) => ({
   stolen: {},
   finished: null,
   runSeq: 0,
+  runConfig: null,
   experiments: {},
   experimentSeq: 0,
   dismissFinished: () => set({ finished: null }),
@@ -94,6 +106,44 @@ export const selectEngineState = (s: LiveState): EngineState => {
   if (Object.values(s.experiments).some((e) => e.active)) return "experiment";
   return "idle";
 };
+
+export function rememberRunConfig(run: Run) {
+  useLive.setState({ runConfig: { run_id: run.id, name: run.name, source: run.source, config: run.config } });
+}
+
+const configRequests = new Set<string>();
+
+/** Fetch the config of the run on screen once; the Current run panel and the setup prefill read it. */
+export async function loadRunConfig(runId: string) {
+  if (useLive.getState().runConfig?.run_id === runId || configRequests.has(runId)) return;
+  configRequests.add(runId);
+  try {
+    rememberRunConfig(await api.getRun(runId));
+  } catch {
+    /* the panel shows what the snapshot has; the next run retries */
+  } finally {
+    configRequests.delete(runId);
+  }
+}
+
+/**
+ * The engine has no active run but we never saw run.finished for the one on screen (for example
+ * the API restarted mid-run). Show its stored outcome so the run does not just disappear.
+ */
+async function reportVanishedRun(runId: string) {
+  await new Promise((r) => setTimeout(r, 400));
+  if (useLive.getState().finished?.run_id === runId) return;
+  try {
+    const run = await api.getRun(runId);
+    if (isActiveStatus(run.status) || useLive.getState().finished?.run_id === runId) return;
+    useLive.setState((s) => ({
+      finished: { run_id: run.id, name: run.name, source: run.source, status: run.status, metrics: run.metrics },
+      runSeq: s.runSeq + 1,
+    }));
+  } catch {
+    /* nothing stored for it: leave the page idle */
+  }
+}
 
 /* ---------- reducers ---------- */
 
@@ -112,7 +162,7 @@ function sameWorker(a: WorkerSnapshot, b: WorkerSnapshot) {
     a.queue_len === b.queue_len &&
     a.current?.id === b.current?.id &&
     a.current?.expected_ms === b.current?.expected_ms &&
-    Math.floor(a.heartbeat_age_ms / 50) === Math.floor(b.heartbeat_age_ms / 50) &&
+    Math.floor((a.heartbeat_age_ms ?? -50) / 50) === Math.floor((b.heartbeat_age_ms ?? -50) / 50) &&
     sameItems(a.queue, b.queue)
   );
 }
@@ -125,7 +175,9 @@ function applySnapshot(snap: Snapshot | null) {
   const s = useLive.getState();
   if (!snap) {
     if (s.run && isActiveStatus(s.run.status)) {
+      const lost = s.run.run_id;
       useLive.setState({ run: null, workerIds: [], workers: {}, globalQueue: [], globalQueueLen: 0 });
+      void reportVanishedRun(lost);
     }
     return;
   }

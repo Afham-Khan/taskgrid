@@ -93,7 +93,7 @@ export function NumberField({
           onChange={(e) => setDraft(e.target.value)}
           onBlur={commit}
           onKeyDown={(e) => e.key === "Enter" && commit()}
-          className="min-w-0 flex-1 bg-transparent text-center font-mono text-sm text-fg focus:outline-none"
+          className="min-w-0 flex-1 bg-transparent num text-center text-sm text-fg focus:outline-none"
         />
         {suffix && <span className="flex items-center pr-1 text-xs text-muted">{suffix}</span>}
         <button

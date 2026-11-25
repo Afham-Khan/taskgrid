@@ -2,7 +2,7 @@
 
 import { memo, useMemo, useState } from "react";
 import Link from "next/link";
-import { Bar, BarChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip as RTooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, ReferenceLine, Tooltip as RTooltip, XAxis, YAxis } from "recharts";
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -28,12 +28,15 @@ import {
   fmtMs,
   fmtNum,
   fmtSpeed,
+  fmtTick,
   KIND_LABEL,
+  niceStep,
   POLICY_LABEL,
   shortId,
 } from "@/lib/format";
 import type { EngineEvent, Run, RunEvent, RunJob } from "@/lib/types";
 import { useAsync } from "@/lib/useAsync";
+import { useWidth } from "@/lib/useWidth";
 import { useLive } from "@/store/live";
 import { Button, IconButton } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
@@ -56,23 +59,27 @@ const TONE_DOT = {
 } as const;
 
 const LatencyHistogram = memo(function LatencyHistogram({ jobs, p50, p95 }: { jobs: RunJob[]; p50?: number; p95?: number }) {
-  const { bins, width } = useMemo(() => {
-    const lat = jobs.filter((j) => j.completed_ms != null).map((j) => j.completed_ms! - j.submitted_ms);
-    if (!lat.length) return { bins: [], width: 1 };
-    const max = Math.max(...lat);
-    const n = 28;
-    const width = Math.max(1, Math.ceil(max / n));
+  const [ref, chartW] = useWidth();
+  const { bins, width, labelEvery } = useMemo(() => {
+    const lat = jobs
+      .filter((j) => j.completed_ms != null && j.submitted_ms != null)
+      .map((j) => Math.max(0, j.completed_ms! - j.submitted_ms));
+    if (!lat.length) return { bins: [], width: 1, labelEvery: 1 };
+    const max = lat.reduce((a, b) => Math.max(a, b), 1);
+    const width = Math.max(1, niceStep(max, 24));
+    const n = Math.max(1, Math.ceil((max + 1) / width));
     const bins = Array.from({ length: n }, (_, i) => ({ from: i * width, count: 0 }));
     for (const l of lat) bins[Math.min(n - 1, Math.floor(l / width))].count++;
-    return { bins, width };
+    const labelEvery = [1, 2, 4, 5, 10, 20].find((k) => n / k <= 7) ?? Math.ceil(n / 6);
+    return { bins, width, labelEvery };
   }, [jobs]);
   if (!bins.length) return <p className="py-10 text-center text-sm text-subtle">No completed jobs.</p>;
   return (
-    <div className="h-[240px]" role="img" aria-label={`Latency histogram. p50 ${fmtMs(p50)}, p95 ${fmtMs(p95)}.`}>
-      <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={bins} margin={{ top: 16, right: 12, bottom: 0, left: -12 }} barCategoryGap={1}>
+    <div ref={ref} className="h-[240px]" role="img" aria-label={`Latency histogram. p50 ${fmtMs(p50)}, p95 ${fmtMs(p95)}.`}>
+      {chartW > 0 && (
+        <BarChart width={chartW} height={240} data={bins} margin={{ top: 18, right: 12, bottom: 0, left: -12 }} barCategoryGap={1}>
           <CartesianGrid vertical={false} />
-          <XAxis dataKey="from" tickFormatter={(v: number) => fmtMs(v)} tickLine={false} axisLine={false} minTickGap={24} />
+          <XAxis dataKey="from" tickFormatter={(v: number) => fmtTick(v)} tickLine={false} axisLine={false} interval={labelEvery - 1} />
           <YAxis tickLine={false} axisLine={false} width={44} allowDecimals={false} />
           <RTooltip
             cursor={{ fill: "rgb(var(--panel))" }}
@@ -89,7 +96,7 @@ const LatencyHistogram = memo(function LatencyHistogram({ jobs, p50, p95 }: { jo
           <Bar dataKey="count" fill="rgb(var(--fg-2))" fillOpacity={0.55} radius={[2, 2, 0, 0]} isAnimationActive={false} />
           {p50 != null && (
             <ReferenceLine
-              x={Math.floor(p50 / width) * width}
+              x={Math.min(bins.length - 1, Math.floor(p50 / width)) * width}
               stroke="rgb(var(--state-completed))"
               strokeDasharray="3 3"
               label={{ value: "p50", position: "top", fill: "rgb(var(--state-completed-text))", fontSize: 10 }}
@@ -104,10 +111,15 @@ const LatencyHistogram = memo(function LatencyHistogram({ jobs, p50, p95 }: { jo
             />
           )}
         </BarChart>
-      </ResponsiveContainer>
+      )}
     </div>
   );
 });
+
+function ignoredSummary(duplicates: number, late = 0) {
+  const parts = [duplicates ? `${fmtInt(duplicates)} duplicate ${duplicates === 1 ? "result" : "results"}` : "", late ? `${fmtInt(late)} late ${late === 1 ? "message" : "messages"}` : ""].filter(Boolean);
+  return parts.length ? `exactly once; ignored ${parts.join(", ")}` : "exactly once";
+}
 
 function EventTimeline({ events }: { events: RunEvent[] }) {
   const items = events
@@ -118,7 +130,7 @@ function EventTimeline({ events }: { events: RunEvent[] }) {
     <ol className="relative max-h-[420px] overflow-y-auto pl-1">
       {items.map(({ e, d }) => (
         <li key={e.id} className="relative flex gap-3 pb-3 last:pb-0">
-          <span className="w-14 shrink-0 pt-px text-right font-mono text-2xs text-subtle">{fmtMs(e.t_ms)}</span>
+          <span className="w-14 shrink-0 pt-px text-right num text-2xs text-subtle">{fmtMs(e.t_ms)}</span>
           <span className="relative flex w-2 shrink-0 justify-center">
             <span className="absolute bottom-[-12px] top-3 w-px bg-border" aria-hidden />
             <Dot state={TONE_DOT[d!.tone]} className="relative mt-[5px]" />
@@ -138,15 +150,15 @@ function ConfigSummary({ run }: { run: Run }) {
       <KeyValue
         items={[
           { k: "Policy", v: POLICY_LABEL[c.policy] },
-          { k: "Workers", v: <span className="font-mono">{c.workers.length}</span> },
+          { k: "Workers", v: <span className="num">{c.workers.length}</span> },
           { k: "Job kind", v: KIND_LABEL[w.kind] },
-          { k: "Jobs", v: <span className="font-mono">{fmtInt(w.count)}</span> },
+          { k: "Jobs", v: <span className="num">{fmtInt(w.count)}</span> },
           { k: "Size distribution", v: w.size_dist },
-          { k: "Mean size", v: <span className="font-mono">{w.mean_units} units</span> },
+          { k: "Mean size", v: <span className="num">{w.mean_units} units</span> },
           { k: "Arrival", v: w.arrival === "stream" ? `stream, ${w.rate} jobs/s` : "burst" },
-          { k: "Seed", v: <span className="font-mono">{w.seed}</span> },
-          { k: "Heartbeat", v: <span className="font-mono">{c.heartbeat_ms} ms</span> },
-          { k: "Timeout", v: <span className="font-mono">{c.timeout_ms} ms</span> },
+          { k: "Seed", v: <span className="num">{w.seed}</span> },
+          { k: "Heartbeat", v: <span className="num">{c.heartbeat_ms} ms</span> },
+          { k: "Timeout", v: <span className="num">{fmtInt(c.timeout_ms)} ms</span> },
           { k: "Auto-restart", v: c.auto_restart ? "On" : "Off" },
           { k: "Checksum", v: <span className="font-mono text-xs">{run.metrics?.checksum ?? "–"}</span> },
         ]}
@@ -167,7 +179,7 @@ function ConfigSummary({ run }: { run: Run }) {
           <ul className="space-y-1 text-[13px] text-fg-2">
             {c.faults.map((f, i) => (
               <li key={i}>
-                <span className="font-mono">{fmtMs(f.at_ms)}</span>: {f.action === "kill" ? "kill" : "freeze"} {f.worker}
+                <span className="num">{fmtMs(f.at_ms)}</span>: {f.action === "kill" ? "kill" : "freeze"} {f.worker}
                 {f.seconds ? ` for ${f.seconds} s` : ""}
               </li>
             ))}
@@ -306,7 +318,7 @@ export function RunDetail({ id }: { id: string }) {
           <>
             <StatusBadge status={run.status} />
             <PolicyBadge policy={run.policy} />
-            <Tag>{shortId(run.id)}</Tag>
+            <Tag className="font-mono font-normal">{shortId(run.id)}</Tag>
             {run.source === "experiment" && run.experiment_id ? (
               <Link href={`/experiments/${run.experiment_id}`} className="text-xs text-muted underline underline-offset-2 hover:text-fg">
                 From an experiment
@@ -333,7 +345,11 @@ export function RunDetail({ id }: { id: string }) {
           <MetricCard icon={<TrendingUp className="h-3.5 w-3.5" />} label="Throughput" value={<CountUp value={m.throughput_jps} format={(n) => `${fmtNum(n, 1)}/s`} />} sub={`${fmtInt(m.completed)} jobs completed`} />
           <MetricCard icon={<Timer className="h-3.5 w-3.5" />} label="p95 latency" value={fmtMs(m.latency_ms.p95)} sub={`p50 ${fmtMs(m.latency_ms.p50)} · p99 ${fmtMs(m.latency_ms.p99)}`} />
           <MetricCard icon={<Scale className="h-3.5 w-3.5" />} label="Imbalance" value={fmtNum(m.imbalance, 2)} sub="max ÷ mean busy time (1.00 = perfect)" />
-          <MetricCard icon={<ShieldCheck className="h-3.5 w-3.5" />} label="Lost jobs" tone={m.lost === 0 ? "good" : "bad"} value={<span className={m.lost === 0 ? "text-state-text-completed" : "text-state-text-dead"}>{fmtInt(m.lost)}</span>} sub={m.duplicates ? `${m.duplicates} duplicate results ignored` : "exactly once"} />
+          {run.status === "stopped" ? (
+            <MetricCard icon={<ShieldCheck className="h-3.5 w-3.5" />} label="Not run" value={fmtInt(m.lost)} sub="dropped when the run was stopped" />
+          ) : (
+            <MetricCard icon={<ShieldCheck className="h-3.5 w-3.5" />} label="Lost jobs" tone={m.lost === 0 ? "good" : "bad"} value={<span className={m.lost === 0 ? "text-state-text-completed" : "text-state-text-dead"}>{fmtInt(m.lost)}</span>} sub={ignoredSummary(m.duplicates, m.late_ignored)} />
+          )}
           <MetricCard icon={<Repeat2 className="h-3.5 w-3.5" />} label="Reassigned" value={fmtInt(m.reassigned)} sub={`after ${fmtInt(m.failures)} worker failures`} />
           <MetricCard icon={<ArrowLeftRight className="h-3.5 w-3.5" />} label="Steals" value={fmtInt(m.steals)} sub={`${fmtInt(m.stolen_jobs)} jobs moved`} />
           <MetricCard

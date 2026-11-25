@@ -4,7 +4,7 @@ import { useCallback, useState } from "react";
 import { api, describeError } from "@/lib/api";
 import type { CreateRunBody } from "@/lib/types";
 import { toast } from "@/components/ui/Toast";
-import { useLive } from "@/store/live";
+import { rememberRunConfig, useLive } from "@/store/live";
 
 export function useStartRun() {
   const [starting, setStarting] = useState(false);
@@ -12,7 +12,8 @@ export function useStartRun() {
     setStarting(true);
     try {
       useLive.getState().dismissFinished();
-      await api.createRun(body);
+      const run = await api.createRun(body);
+      if (run?.config) rememberRunConfig(run);
     } catch (e) {
       toast.error("Run not started", describeError(e));
     } finally {
